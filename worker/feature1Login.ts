@@ -36,7 +36,9 @@ export function workspaceBaseUrl(input: string): string {
   } catch {
     throw new Feature1LoginError(`That is not a web address: ${JSON.stringify(input)}`);
   }
-  const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+  // Plain http only for a Feature1 on this machine (development). Inside a
+  // runner's container that machine is host.docker.internal.
+  const local = ['localhost', '127.0.0.1', 'host.docker.internal'].includes(url.hostname);
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
     throw new Feature1LoginError('The Feature1 workspace address must start with https://');
   }

@@ -298,6 +298,11 @@ describe('Feature1Login', () => {
   it('refuses to send a token anywhere but https, this machine excepted', () => {
     expect(workspaceBaseUrl('acme.feature1.ai/settings')).toBe('https://acme.feature1.ai');
     expect(workspaceBaseUrl('http://localhost:3001')).toBe('http://localhost:3001');
+    // A Feature1 on the developer's machine, seen from a runner's container.
+    expect(workspaceBaseUrl('http://host.docker.internal:3001')).toBe(
+      'http://host.docker.internal:3001'
+    );
+    expect(() => workspaceBaseUrl('http://192.168.1.5:3001')).toThrow(/https/);
     expect(() => workspaceBaseUrl('http://acme.feature1.ai')).toThrow(/https/);
     expect(() => workspaceBaseUrl('https://me:pw@acme.feature1.ai')).toThrow(/user name/);
   });

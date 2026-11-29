@@ -50,6 +50,13 @@ export interface VerificationResult {
    * repository anyway).
    */
   optional?: boolean;
+  /**
+   * A check that fails on the base branch too, and no worse after the
+   * change: how many failed on the commit the build started from, and how
+   * many with the change (checks.ts, judgedAgainstBase). Such a check does
+   * not hold the build back, and says why.
+   */
+  failingBefore?: { before: number; after: number };
 }
 
 /**

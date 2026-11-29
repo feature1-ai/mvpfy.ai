@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { RepositoryChecks, failureBrief, failureSummary } from './checks';
+import {
+  RepositoryChecks,
+  failingCount,
+  failureBrief,
+  failureSummary,
+  judgedAgainstBase,
+} from './checks';
 import { VerificationResult } from './verify';
 
 const result = (over: Partial<VerificationResult> = {}): VerificationResult => ({
@@ -184,5 +190,68 @@ describe('failureSummary', () => {
       ]);
       expect(summary).not.toContain(output);
     }
+  });
+});
+
+describe('checks read against the base branch', () => {
+  const failed = (output: string, stepId = 'test-frontend'): VerificationResult => ({
+    stepId,
+    kind: 'test',
+    name: 'npm test (frontend)',
+    command: 'npm test',
+    repositoryId: 'r1',
+    outcome: 'failed',
+    exitCode: 1,
+    durationMs: 1,
+    summary: 'failed',
+    output,
+  });
+  const VITEST = (n: number) =>
+    ` Test Files  50 failed | 300 passed (350)\n      Tests  ${n} failed | 942 passed (1068)`;
+
+  it('reads how many tests failed, from the runners people use', () => {
+    expect(failingCount(VITEST(126))).toBe(126);
+    expect(failingCount('Tests:       3 failed, 40 passed, 43 total')).toBe(3);
+    expect(failingCount('==== 2 failed, 10 passed in 1.2s ====')).toBe(2);
+    expect(failingCount('  5 passing (2s)\n  1 failing')).toBe(1);
+    expect(failingCount('Error: Cannot find module x')).toBeNull();
+  });
+
+  it('lets a build through that adds no failures to a base branch that already fails', () => {
+    const [judged] = judgedAgainstBase([failed(VITEST(126))], [failed(VITEST(126))]);
+    expect(judged).toMatchObject({
+      outcome: 'passed',
+      failingBefore: { before: 126, after: 126 },
+    });
+    expect(judged?.reason).toContain('already fails 126 tests here; this change adds none');
+  });
+
+  it('still fails a build that adds failures, or when the counts cannot be read', () => {
+    const [worse] = judgedAgainstBase([failed(VITEST(128))], [failed(VITEST(126))]);
+    expect(worse).toMatchObject({ outcome: 'failed' });
+    expect(worse?.reason).toContain('2 more failing than on the base branch');
+    const [unreadable] = judgedAgainstBase([failed('boom')], [failed('boom')]);
+    expect(unreadable?.outcome).toBe('failed');
+    // Passing on the base: this build broke it.
+    const [broke] = judgedAgainstBase([failed(VITEST(1))], [{ ...failed(''), outcome: 'passed' }]);
+    expect(broke?.outcome).toBe('failed');
+  });
+
+  it('asks for the base only when something failed, and once per repository', async () => {
+    let asked = 0;
+    let head = 'h1';
+    const checks = new RepositoryChecks(
+      { verifyRepository: async () => [failed(VITEST(126))] },
+      { headCommit: async () => head },
+      async () => {
+        asked += 1;
+        return [failed(VITEST(126))];
+      }
+    );
+    const first = await checks.verify('r1', { r1: '/w/r1' });
+    expect(first[0]?.outcome).toBe('passed');
+    head = 'h2';
+    await checks.verify('r1', { r1: '/w/r1' });
+    expect(asked).toBe(1);
   });
 });

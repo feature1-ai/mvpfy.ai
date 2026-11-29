@@ -2,7 +2,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { looksLikeSecret, parseStatus, withCloneLock } from './git';
+import { Git, looksLikeSecret, parseStatus, removeThroughEngine, withCloneLock } from './git';
+import { ScriptedRunner } from './exec';
+import { Layout } from './layout';
 
 const z = (...entries: string[]) => entries.join('\0') + '\0';
 
@@ -121,5 +123,42 @@ describe('one runner at a time in a shared clone', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("a checkout a product's root-run container wrote into", () => {
+  it('is emptied through the engine when the worker may not remove it', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mvpfy-stubborn-'));
+    const locked = path.join(root, 'previews', 'pabcdefghijkl', 'backend', 'uploads');
+    try {
+      fs.mkdirSync(path.join(locked, 'images'), { recursive: true });
+      // As if made by root: the worker cannot take anything out of it.
+      fs.chmodSync(locked, 0o500);
+      const git = new Git(new ScriptedRunner(), new Layout(root));
+      const cleared: string[] = [];
+      git.removeStubborn = async (dir) => {
+        cleared.push(dir);
+        fs.chmodSync(locked, 0o700);
+      };
+      await git.removeDir(path.join(root, 'previews', 'pabcdefghijkl'));
+      expect(cleared).toEqual([path.join(root, 'previews', 'pabcdefghijkl')]);
+      expect(fs.existsSync(path.join(root, 'previews', 'pabcdefghijkl'))).toBe(false);
+      await expect(git.removeDir('/etc')).rejects.toThrow(/Refusing/);
+    } finally {
+      if (fs.existsSync(locked)) fs.chmodSync(locked, 0o700);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('asks the engine to empty it, at the same path', async () => {
+    const runner = new ScriptedRunner().when(/docker run/, { code: 0 });
+    await removeThroughEngine(runner, { DOCKER_HOST: 'tcp://mvpfy-engine-acme:2375' })(
+      '/var/lib/mvpfy/previews/pabcdefghijkl'
+    );
+    expect(runner.calls[0]?.command).toBe(
+      "docker run --rm -v '/var/lib/mvpfy/previews/pabcdefghijkl:/w' alpine:3.20.3 find /w -mindepth 1 -delete"
+    );
+    expect(runner.calls[0]?.env?.DOCKER_HOST).toBe('tcp://mvpfy-engine-acme:2375');
+    await expect(removeThroughEngine(runner, {})("/w/x'; rm -rf /")).rejects.toThrow(/Refusing/);
   });
 });

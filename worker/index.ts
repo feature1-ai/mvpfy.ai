@@ -42,7 +42,7 @@ import { ExecutionCredentialSession, ghLoginToken, operatorGithubToken } from '.
 import { ExecutionEngine } from './engine';
 import { CommandRunner, ShellRunner } from './exec';
 import { FakeFeature1 } from './fakeFeature1';
-import { Git, posixQuote } from './git';
+import { Git, posixQuote, removeThroughEngine } from './git';
 import { HttpFeature1Transport } from './httpTransport';
 import { Layout, executionBranch } from './layout';
 import { PullRequests } from './prs';
@@ -825,6 +825,7 @@ export async function prepare(): Promise<number> {
     redactor
   );
   if (!engine) log('no Docker engine for this tenant: the stack cannot be checked as it is set up');
+  if (engine) git.removeStubborn = removeThroughEngine(untrusted, checkEnvironment);
 
   // A worktree like any execution's, under an id of its own, so it lives
   // where the sandbox and the engine both see it.
@@ -898,6 +899,7 @@ export async function preview(
   const git = new Git(runner, layout, process.env, credentials.git);
   const { untrusted, checkEnvironment, engine } = await untrustedSide(runner, redactor);
   if (!engine) throw new PreviewError('This tenant has no Docker engine to start the product in');
+  git.removeStubborn = removeThroughEngine(untrusted, checkEnvironment);
 
   credentials.begin({ repositories: repos } as never);
   // Each repository from the build's branch where the build changed it, and
@@ -951,7 +953,10 @@ export async function previewStop(name: string): Promise<number> {
   if (!engine) throw new PreviewError('This tenant has no Docker engine');
   const checkout = workspaceDir(path.join(root, 'previews', name), repos);
   await stopPreview(checkout, name, { runner: untrusted, env: checkEnvironment, log });
-  fs.rmSync(path.join(root, 'previews', name), { recursive: true, force: true });
+  // What the product's own containers wrote, as root, into its checkout.
+  const git = new Git(new ShellRunner(redactor), new Layout(root));
+  git.removeStubborn = removeThroughEngine(untrusted, checkEnvironment);
+  await git.removeDir(path.join(root, 'previews', name));
   fs.rmSync(path.join(root, 'previews', `${name}.json`), { force: true });
   log(`stopped ${name}`);
   return 0;

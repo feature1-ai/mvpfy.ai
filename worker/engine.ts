@@ -307,7 +307,9 @@ export class ExecutionEngine {
     // One story at a time, each checked before the next is started. See
     // shared/unitRunner.ts for why: a failure found now is about one story,
     // and a failure found after the fifth is about all of them.
-    const checks = new RepositoryChecks(this.deps.verifier, this.deps.git);
+    const checks = new RepositoryChecks(this.deps.verifier, this.deps.git, (repositoryId) =>
+      this.checksOnBase(checkpoint, repositoryId, signal)
+    );
     const built = await runUnits<Snapshot, Ending>(
       units,
       this.unitDriver({ checkpoint, worktrees, units, questionsFile, checks, signal }),
@@ -561,6 +563,42 @@ export class ExecutionEngine {
     this.log(`${checkpoint.execution.id} → ${state}: ${message}`);
     checkpoint.lastMessage = message;
     await this.say(checkpoint, { state, message: this.deps.redactor.line(message, 2000) });
+  }
+
+  /**
+   * The repository's checks on the commit this build started from, in a
+   * checkout of their own beside the build's, then taken away. Null when
+   * there is no base to check.
+   */
+  private async checksOnBase(
+    checkpoint: ExecutionCheckpoint,
+    repositoryId: string,
+    signal: AbortSignal
+  ): Promise<VerificationResult[] | null> {
+    const { execution } = checkpoint;
+    const repo = authorisedRepository(execution, repositoryId);
+    const row = this.deps.store.repository(checkpoint, repositoryId);
+    const commit = row.baseCommit ?? (await this.deps.git.baseCommit(execution.tenant_id, repo));
+    if (!commit) return null;
+    const dir = path.join(
+      this.deps.layout.executionDir(execution.tenant_id, execution.id),
+      'base',
+      repositoryId
+    );
+    this.log(
+      `${repo.name}: a check failed; running the checks on the base commit ${commit.slice(0, 12)} to compare`
+    );
+    try {
+      await this.deps.git.commitCheckout(execution.tenant_id, repo, commit, dir);
+      return await this.deps.verifier.verifyRepository(repositoryId, {
+        worktrees: { [repositoryId]: dir },
+        signal,
+      });
+    } finally {
+      await this.deps.git
+        .removeCheckout(execution.tenant_id, repositoryId, dir)
+        .catch(() => undefined);
+    }
   }
 
   /**

@@ -127,6 +127,14 @@ export class GitError extends Error {
 }
 
 export class Git {
+  /**
+   * How to empty a checkout the worker cannot: one where a product's own
+   * container, running as root in the tenant's engine, wrote into the
+   * bind-mounted source (an uploads folder, say). Set where the engine is
+   * known (removeThroughEngine); without it such a checkout stays an error.
+   */
+  removeStubborn?: (dir: string) => Promise<void>;
+
   constructor(
     private readonly runner: CommandRunner,
     private readonly layout: Layout,
@@ -134,6 +142,19 @@ export class Git {
     /** Authorises each command as it runs, so a token can change mid-life. */
     private readonly auth: CommandAuth = noAuth
   ) {}
+
+  /** Remove a directory of ours, through the engine when the worker may not. */
+  async removeDir(dir: string): Promise<void> {
+    if (!this.layout.contains(dir)) throw new Error(`Refusing to remove ${dir}`);
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if ((code !== 'EACCES' && code !== 'EPERM') || !this.removeStubborn) throw error;
+      await this.removeStubborn(dir);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
 
   private async git(cwd: string, args: string, timeoutMs = 10 * 60_000): Promise<string> {
     const command = `git ${args}`;
@@ -293,7 +314,7 @@ export class Git {
     await withCloneLock(clone, async () => {
       if (fs.existsSync(dir)) {
         await this.git(clone, `worktree remove --force ${posixQuote(dir)}`).catch(() => undefined);
-        fs.rmSync(dir, { recursive: true, force: true });
+        await this.removeDir(dir);
       }
       await this.git(clone, 'worktree prune');
       fs.mkdirSync(path.dirname(dir), { recursive: true });
@@ -301,6 +322,40 @@ export class Git {
       await this.git(clone, `worktree add --detach ${posixQuote(dir)} ${posixQuote(ref)}`);
     });
     return (await this.git(dir, 'rev-parse HEAD')).trim();
+  }
+
+  /**
+   * A checkout of one commit, detached, for running the checks on the base
+   * of a build. Made afresh each time; removed with removeDir.
+   */
+  async commitCheckout(
+    tenantId: string,
+    repo: ExecutionRepository,
+    commit: string,
+    dir: string
+  ): Promise<void> {
+    if (!/^[0-9a-f]{7,40}$/i.test(commit)) throw new Error(`Not a commit: ${commit}`);
+    if (!this.layout.contains(dir)) throw new Error(`Refusing to check out to ${dir}`);
+    const clone = await this.ensureClone(tenantId, repo);
+    await withCloneLock(clone, async () => {
+      if (fs.existsSync(dir)) {
+        await this.git(clone, `worktree remove --force ${posixQuote(dir)}`).catch(() => undefined);
+        await this.removeDir(dir);
+      }
+      await this.git(clone, 'worktree prune');
+      fs.mkdirSync(path.dirname(dir), { recursive: true });
+      await this.git(clone, `worktree add --detach ${posixQuote(dir)} ${posixQuote(commit)}`);
+    });
+  }
+
+  /** Take a checkout made by commitCheckout away again. */
+  async removeCheckout(tenantId: string, repositoryId: string, dir: string): Promise<void> {
+    const clone = this.layout.cloneDir(tenantId, repositoryId);
+    await withCloneLock(clone, async () => {
+      await this.git(clone, `worktree remove --force ${posixQuote(dir)}`).catch(() => undefined);
+      await this.removeDir(dir);
+      await this.git(clone, 'worktree prune').catch(() => undefined);
+    });
   }
 
   /** Whether the remote has this branch, as of a fetch made now. */
@@ -556,3 +611,31 @@ export function parseGitHubRepo(url: string): { owner: string; name: string } | 
     return null;
   }
 }
+
+/**
+ * Empty a directory through the tenant's Docker engine, which sees the work
+ * volume at the same path and may remove what a product's root-run
+ * container left in it. Run where the engine is reachable: the sandbox.
+ */
+export function removeThroughEngine(
+  runner: CommandRunner,
+  env: NodeJS.ProcessEnv
+): (dir: string) => Promise<void> {
+  return async (dir) => {
+    if (!path.isAbsolute(dir) || dir.includes('..') || /[\s'"$`\\]/.test(dir)) {
+      throw new Error(`Refusing to remove ${dir}`);
+    }
+    const res = await runner.run(
+      `docker run --rm -v ${posixQuote(`${dir}:/w`)} ${CLEANER_IMAGE} find /w -mindepth 1 -delete`,
+      { cwd: '/', env, timeoutMs: 5 * 60_000 }
+    );
+    if (res.code !== 0) {
+      throw new Error(
+        `Could not clear ${path.basename(dir)} through the engine: ${res.stderr.trim()}`
+      );
+    }
+  };
+}
+
+/** A small image with find, pinned like the engine's own. */
+export const CLEANER_IMAGE = 'alpine:3.20.3';

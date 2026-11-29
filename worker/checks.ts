@@ -30,11 +30,32 @@ import { VerificationResult, Verifier, verificationFailed } from './verify';
 export class RepositoryChecks {
   private readonly passedAt = new Map<string, { head: string; results: VerificationResult[] }>();
   private readonly nothingRan = new Map<string, VerificationResult[]>();
+  private readonly onBase = new Map<string, Promise<VerificationResult[] | null>>();
 
   constructor(
     private readonly verifier: Pick<Verifier, 'verifyRepository'>,
-    private readonly git: Pick<Git, 'headCommit'>
+    private readonly git: Pick<Git, 'headCommit'>,
+    /**
+     * The same checks on the commit the build started from, asked once per
+     * repository and only when something failed: a check the base branch
+     * already fails is not this build's to fix (judgedAgainstBase).
+     */
+    private readonly baseline?: (repositoryId: string) => Promise<VerificationResult[] | null>
   ) {}
+
+  private async againstBase(
+    repositoryId: string,
+    results: VerificationResult[]
+  ): Promise<VerificationResult[]> {
+    if (!this.baseline || !verificationFailed(results, [])) return results;
+    let base = this.onBase.get(repositoryId);
+    if (!base) {
+      base = this.baseline(repositoryId).catch(() => null);
+      this.onBase.set(repositoryId, base);
+    }
+    const before = await base;
+    return before ? judgedAgainstBase(results, before) : results;
+  }
 
   async verify(
     repositoryId: string,
@@ -47,10 +68,13 @@ export class RepositoryChecks {
     const known = this.passedAt.get(repositoryId);
     if (head && known?.head === head) return known.results;
 
-    const results = await this.verifier.verifyRepository(repositoryId, {
-      worktrees,
-      ...(signal ? { signal } : {}),
-    });
+    const results = await this.againstBase(
+      repositoryId,
+      await this.verifier.verifyRepository(repositoryId, {
+        worktrees,
+        ...(signal ? { signal } : {}),
+      })
+    );
     // Kept only when it is a statement about finished code: something ran,
     // nothing failed, and nobody interrupted it.
     const settled =
@@ -125,4 +149,70 @@ export function failureSummary(
       `${repositoryName}: \`${result.command}\` exited with code ${result.exitCode ?? 'unknown'}`
   );
   return `${each.length} check${each.length === 1 ? '' : 's'} failed — ${each.join('; ')}.`;
+}
+
+/**
+ * How many tests a test runner said failed, from the end of what it printed:
+ * Vitest and Jest (`Tests  12 failed`), pytest (`12 failed,`), Mocha
+ * (`12 failing`). Null when it does not say in a way read here.
+ */
+export function failingCount(output: string): number | null {
+  // eslint-disable-next-line no-control-regex -- colour codes are what is being removed
+  const text = output.replace(/\u001b\[[0-9;]*m/g, '');
+  const patterns = [
+    /^\s*Tests:?\s+(\d+) failed/m,
+    /\b(\d+) failed(?:,| in |\s*\|)/,
+    /\b(\d+) failing\b/,
+  ];
+  for (const pattern of patterns) {
+    const found = text.match(pattern)?.[1];
+    if (found) return Number(found);
+  }
+  return null;
+}
+
+/**
+ * A build's checks, read against the same checks on its base commit.
+ *
+ * A repository whose own tests already fail before the build touches it
+ * held every build back: the check could never pass, and the agent was sent
+ * to "fix" tests across the product that had nothing to do with its story.
+ * So a check that fails both before and after, with no more failing tests
+ * after than before, does not hold the build back. It is kept as a passed
+ * result that says so — on the pull request too — rather than hidden.
+ *
+ * Only when both counts can be read: a check whose output says nothing
+ * countable, or that fails more after than before, still fails.
+ */
+export function judgedAgainstBase(
+  after: VerificationResult[],
+  before: VerificationResult[]
+): VerificationResult[] {
+  return after.map((result) => {
+    if (result.outcome !== 'failed') return result;
+    const base = before.find((b) => b.stepId === result.stepId);
+    if (!base || base.outcome !== 'failed') return result;
+    const was = failingCount(base.output ?? base.summary);
+    const is = failingCount(result.output ?? result.summary);
+    if (was === null || is === null) {
+      return {
+        ...result,
+        reason:
+          'It fails on the base branch too, but how many tests fail could not be read, so it still counts',
+      };
+    }
+    if (is > was) {
+      return {
+        ...result,
+        reason: `${is - was} more failing than on the base branch (${was} before this change, ${is} after)`,
+      };
+    }
+    return {
+      ...result,
+      outcome: 'passed',
+      failingBefore: { before: was, after: is },
+      summary: `Fails on the base branch too: ${was} failing before this change, ${is} after. None of them is new.`,
+      reason: `The base branch already fails ${was} test${was === 1 ? '' : 's'} here; this change adds none`,
+    };
+  });
 }

@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { manifestPorts } from '../shared/manifest';
@@ -37,6 +38,8 @@ export interface PreviewRecord {
   /** The phone app's development server, when the product is a mobile app. */
   mobile?: MobileApp;
   startedAt: string;
+  /** The recipe it was started from (recipeDigest): set up again, it starts afresh. */
+  recipe?: string;
 }
 
 /**
@@ -412,4 +415,72 @@ export async function clearEngine(
   if (result.code !== 0) {
     throw new PreviewError(`Could not clear the tenant's engine: ${result.stderr.trim()}`);
   }
+}
+
+/**
+ * The running product, switched to another branch in place.
+ *
+ * The local setup stays up across test links: its source is bind-mounted
+ * from the checkout, so moving the checkout is what changes the product, and
+ * its dev servers reload it. `up -d` starts whatever is not running and
+ * leaves the rest alone; a part whose dependency file changed is recreated,
+ * so the install it runs at start-up picks the change up. No engine
+ * clearing, and no seed: the data is the product's, kept across branches.
+ */
+export async function switchPreview(
+  checkout: string,
+  meta: { name: string; branch: string; commit: string },
+  deps: StartDeps,
+  addresses: LinkAddresses | undefined,
+  options: { recreate: boolean; rebuild: boolean }
+): Promise<PreviewRecord> {
+  if (!PREVIEW_NAME.test(meta.name)) throw new PreviewError(`Not a preview name: ${meta.name}`);
+  if (addresses) deps = { ...deps, linkUrl: addresses.web };
+  const manifest = recipeManifest(checkout);
+  const entry = entryOf(manifest);
+  const mobile = mobileOf(manifest);
+  if (mobile?.kind === 'expo' && addresses) writeExpoOverride(checkout, mobile, addresses);
+
+  deps.log(`switching the running product to ${meta.branch} at ${meta.commit.slice(0, 12)}`);
+  const flags = [
+    'up -d --remove-orphans',
+    options.rebuild ? '--build' : '',
+    options.recreate ? '--force-recreate' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  await compose(deps, checkout, meta.name, flags, 45 * 60_000);
+
+  const url = `http://${deps.engineHostname}:${entry.port}${entry.path}`;
+  deps.log(`waiting for the product to answer on port ${entry.port}`);
+  if (!(await answers(deps, url))) {
+    throw new PreviewError(
+      `The product did not answer on port ${entry.port} after switching to ${meta.branch}.`
+    );
+  }
+  return {
+    ...meta,
+    port: entry.port,
+    path: entry.path,
+    demoLogin: demoLoginOf(manifest),
+    ...(mobile ? { mobile } : {}),
+    startedAt: new Date().toISOString(),
+  };
+}
+
+/** A digest of the recipe: setting up again means starting afresh, not switching. */
+export function recipeDigest(recipeDir: string): string {
+  const hash = crypto.createHash('sha256');
+  const walk = (dir: string, prefix: string) => {
+    for (const entry of fs
+      .readdirSync(dir, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full, `${prefix}${entry.name}/`);
+      else if (entry.isFile())
+        hash.update(`${prefix}${entry.name}\0`).update(fs.readFileSync(full));
+    }
+  };
+  if (fs.existsSync(recipeDir)) walk(recipeDir, '');
+  return hash.digest('hex').slice(0, 16);
 }

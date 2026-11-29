@@ -72,7 +72,8 @@ export type WorkerCommand =
  */
 export function commandFrom(argv: string[]): WorkerCommand {
   const [name, ...rest] = argv.slice(2);
-  const plain = rest.every((arg) => arg.trim() && !arg.startsWith('-'));
+  // `-` alone is an argument (preview's "every base branch"), never a flag.
+  const plain = rest.every((arg) => arg.trim() && (arg === '-' || !arg.startsWith('-')));
   if (name === undefined) return { name: 'run' };
   if (
     (name === 'setup' || name === 'sandbox' || name === 'prepare' || name === 'doctor') &&

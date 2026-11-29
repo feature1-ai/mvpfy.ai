@@ -159,6 +159,7 @@ describe("a checkout a product's root-run container wrote into", () => {
       "docker run --rm -v '/var/lib/mvpfy/previews/pabcdefghijkl:/w' alpine:3.20.3 find /w -mindepth 1 -delete"
     );
     expect(runner.calls[0]?.env?.DOCKER_HOST).toBe('tcp://mvpfy-engine-acme:2375');
+    expect(runner.calls[0]?.cwd).toBe('/var/lib/mvpfy/previews');
     await expect(removeThroughEngine(runner, {})("/w/x'; rm -rf /")).rejects.toThrow(/Refusing/);
   });
 });

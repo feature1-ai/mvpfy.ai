@@ -105,8 +105,12 @@ export async function prepareCheckout(
     regenerate: false,
     onWindows: false,
     portBlock: PORT_BLOCK,
+    // A runner keeps one setup running and switches it between branches.
+    localSetup: true,
   });
-  const units = buildSetupUnits({ mode: 'linked' }, instructions + guidanceBlock(deps.guidance));
+  const units = buildSetupUnits({ mode: 'linked' }, instructions + guidanceBlock(deps.guidance), {
+    localSetup: true,
+  });
   const questionsFile = path.join(checkout, RECIPE_DIR, QUESTIONS_FILE);
   const checks = access(checkout, deps.checks, deps.checkEnv);
 

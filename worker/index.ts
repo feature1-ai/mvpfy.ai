@@ -17,15 +17,22 @@ import {
   previewComment,
   inLinkService,
   mainServiceOf,
+  recipeDigest,
   recipeManifest,
   restartPreview,
   startPreview,
   stopPreview,
+  switchPreview,
 } from './preview';
 import { validPullRequestUrl } from '../shared/runner/validate';
 import { uuidFor } from './project';
 import { UUID } from '../shared/runner/validate';
-import { checkOutWorkspace, repositoryFolders, workspaceDir } from './workspaceCheckout';
+import {
+  checkOutWorkspace,
+  repositoryFolders,
+  switchWorkspace,
+  workspaceDir,
+} from './workspaceCheckout';
 import { planOf, readReview, reviewLine, reviewPrompt } from './review';
 import { ChatRepository, ChatRequest, ChatSession, chatLine, chatTurn, chatUndo } from './chat';
 import {
@@ -877,6 +884,9 @@ export async function prepare(): Promise<number> {
   return 0;
 }
 
+/** `preview - <name>`: the product on every repository's base branch. */
+export const BASE_BRANCHES = '-';
+
 /**
  * `preview <branch> <name>`: start the product from a branch for a test link.
  * Prints one line of JSON — where it answers and the login — for mvpfy-cloud.
@@ -904,38 +914,75 @@ export async function preview(
   credentials.begin({ repositories: repos } as never);
   // Each repository from the build's branch where the build changed it, and
   // from its base branch where it did not: a feature that touched the API
-  // alone is tried against the web app as it is.
+  // alone is tried against the web app as it is. `-` is every base branch:
+  // the product as it is, which is what a new setup starts on.
+  const onBase = branch === BASE_BRANCHES;
   let onBranch = 0;
-  const { dir: checkout, commits } = await checkOutWorkspace(
-    git,
-    tenantId,
-    repos,
-    path.join(root, 'previews', name),
-    async (repo) => {
-      if (repos.length === 1 || (await git.remoteBranchExists(tenantId, repo, branch))) {
-        onBranch += 1;
-        return branch;
-      }
-      return repo.base_branch;
+  const branchFor = async (repo: (typeof repos)[number]) => {
+    if (onBase) return repo.base_branch;
+    if (repos.length === 1 || (await git.remoteBranchExists(tenantId, repo, branch))) {
+      onBranch += 1;
+      return branch;
     }
-  );
+    return repo.base_branch;
+  };
+
+  // The workspace's one running product (its local setup). Already up from
+  // the same recipe: switched in place, and its dev servers reload. Not yet,
+  // or set up again since: started afresh, seed and all.
+  const base = path.join(root, 'previews', name);
+  const recordFile = path.join(root, 'previews', `${name}.json`);
+  const digest = recipeDigest(recipeDir);
+  let previous: PreviewRecord | null;
+  try {
+    previous = JSON.parse(fs.readFileSync(recordFile, 'utf8')) as PreviewRecord;
+  } catch {
+    previous = null;
+  }
+  const switching =
+    previous !== null && previous.recipe === digest && fs.existsSync(workspaceDir(base, repos));
+  const checked = switching
+    ? await switchWorkspace(git, tenantId, repos, base, branchFor)
+    : {
+        ...(await checkOutWorkspace(git, tenantId, repos, base, branchFor)),
+        dependenciesChanged: [],
+      };
   credentials.end();
-  if (onBranch === 0) throw new PreviewError(`No repository has the branch ${branch}`);
+  const { dir: checkout, commits } = checked;
+  if (!onBase && onBranch === 0) throw new PreviewError(`No repository has the branch ${branch}`);
   for (const [folder, at] of Object.entries(commits)) {
     log(`${folder} from ${at.branch} at ${at.commit.slice(0, 12)}`);
   }
-  const commit = Object.values(commits).find((c) => c.branch === branch)?.commit ?? '';
+  const commit = onBase
+    ? (Object.values(commits)[0]?.commit ?? '')
+    : (Object.values(commits).find((c) => c.branch === branch)?.commit ?? '');
   applyRecipe(recipeDir, checkout);
   const settings = readLinkSettings(root);
   applyLinkSettings(path.join(checkout, '.mvpfy', '.env'), settings);
   for (const s of settings) log(`with ${s.key}=${s.value} for this link`);
-  const record = await startPreview(
-    checkout,
-    { name, branch, commit },
-    { runner: untrusted, env: checkEnvironment, engineHostname: engine.hostname, log },
-    addresses
-  );
-  fs.writeFileSync(path.join(root, 'previews', `${name}.json`), JSON.stringify(record, null, 2));
+  const startDeps = {
+    runner: untrusted,
+    env: checkEnvironment,
+    engineHostname: engine.hostname,
+    log,
+  };
+  // No branch to push a chat change to when it shows the base branches.
+  const meta = { name, branch: onBase ? '' : branch, commit };
+  if (switching && checked.dependenciesChanged.length > 0) {
+    log(
+      `dependencies changed (${checked.dependenciesChanged.join(', ')}): reinstalling as it starts`
+    );
+  }
+  const record: PreviewRecord = {
+    ...(switching
+      ? await switchPreview(checkout, meta, startDeps, addresses, {
+          recreate: checked.dependenciesChanged.length > 0,
+          rebuild: false,
+        })
+      : await startPreview(checkout, meta, startDeps, addresses)),
+    recipe: digest,
+  };
+  fs.writeFileSync(recordFile, JSON.stringify(record, null, 2));
   process.stdout.write(`PREVIEW ${JSON.stringify(record)}\n`);
   return 0;
 }

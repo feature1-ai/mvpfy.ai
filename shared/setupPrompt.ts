@@ -29,6 +29,40 @@ export const LINKED_NOTE =
   'missing) and never commit anything under .mvpfy/.';
 
 /**
+ * Setting a product up the way its own team runs it on a laptop, for a
+ * hosted runner whose one running setup is switched from branch to branch
+ * for test links (worker `preview`). Overrides the template's rules on
+ * images and installing where they differ; everything else stands.
+ */
+export const LOCAL_SETUP_NOTE =
+  'IMPORTANT — LOCAL SETUP. This product is being set up on a test server the way its own ' +
+  'team runs it on a laptop, and once it is up it STAYS RUNNING: each test link switches ' +
+  'this one running setup to a branch, and its development servers reload the change. ' +
+  'Where the rules below say otherwise, these win:\n' +
+  '• Start from how the team already runs it locally. Read the README files, CONTRIBUTING, ' +
+  'any Makefile or Procfile, and every package.json `scripts` block (or its equivalent: ' +
+  'pyproject, Gemfile, go.mod) for the commands a developer types — `npm run dev`, ' +
+  '`docker compose up -d` for the databases, a migrate script — and the repository’s own ' +
+  'docker-compose.yml.\n' +
+  '• Databases, caches and queues: reuse the services in the repository’s own ' +
+  'docker-compose.yml (same images, same settings, same credentials), copied into ' +
+  'docker-compose.mvpfy.yml. Do not invent a different database setup.\n' +
+  '• Each part of the app: run it with ITS OWN development script, in a stock runtime ' +
+  'image of the version it asks for (`node:22-bookworm`, `python:3.12`, `ruby:3.3`, …). Do ' +
+  'NOT write a Dockerfile for it. Bind-mount the repository source, and keep its installed ' +
+  'dependencies in a NAMED volume over node_modules (or the virtualenv, or vendor/), so they ' +
+  'survive a restart and a branch switch.\n' +
+  '• Install dependencies when the container STARTS, before the development script, the ' +
+  'way a developer does after pulling: for example `sh -c "npm ci --no-audit --no-fund || ' +
+  'npm install --no-audit --no-fund; npm run dev -- --host 0.0.0.0"`, with the project’s ' +
+  'own package manager. This replaces the rules that the image must contain the installed ' +
+  'tree and that nothing installs at run time. Keep it quick on a restart: skip the install ' +
+  'when the lock file has not changed since the last one (keep its checksum inside the ' +
+  'dependency volume and compare).\n' +
+  '• Ports, listening on 0.0.0.0, the env files, mvpfy.yml, the database, the sample data ' +
+  'and the demo login are all as below.';
+
+/**
  * Setup being run again on a project that already has generated files. Without
  * this the agent follows its reuse rule, sees a working compose file and
  * changes nothing — which is exactly the case where the PM asked for it to be
@@ -102,6 +136,8 @@ export interface SetupPromptInput {
   onWindows: boolean;
   /** How many host ports each project is given, from its base port. */
   portBlock: number;
+  /** Set up the way the team runs it locally, to be kept running (LOCAL_SETUP_NOTE). */
+  localSetup?: boolean;
 }
 
 export function buildSetupPrompt(template: string, input: SetupPromptInput): string {
@@ -111,7 +147,12 @@ export function buildSetupPrompt(template: string, input: SetupPromptInput): str
     repoPath: project.localPath,
     basePort: String(project.basePort),
     portRangeEnd: String(project.basePort + portBlock - 1),
-    workspaceNote: project.mode === 'linked' ? LINKED_NOTE : '',
+    workspaceNote: [
+      project.mode === 'linked' ? LINKED_NOTE : '',
+      input.localSetup ? LOCAL_SETUP_NOTE : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
     // Extending wins over regenerating: a project with a repository waiting
     // to be added is asking for that, not for its stack to be rewritten.
     regenerateNote:

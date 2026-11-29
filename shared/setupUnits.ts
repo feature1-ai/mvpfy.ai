@@ -49,7 +49,7 @@ interface StepPlan {
 
 const NOTES = 'AGENTS.md, CLAUDE.md, .gitignore, mvpfy-summary.md and mvpfy-run.md';
 
-function plan(project: Pick<Project, 'mode'>): StepPlan[] {
+function plan(project: Pick<Project, 'mode'>, options: { localSetup?: boolean } = {}): StepPlan[] {
   const linked = project.mode === 'linked';
   const cfg = configDirFor(project.mode);
   const compose = `${cfg}docker-compose.mvpfy.yml`;
@@ -60,17 +60,31 @@ function plan(project: Pick<Project, 'mode'>): StepPlan[] {
   return [
     {
       id: 'containers',
-      title: 'Give every part of your product a container',
-      scope: [
-        'Steps 1 to 5 of the instructions: read the workspace, honour the components list and the',
-        'answers file, and work out everything the product depends on.',
-        `From step 6, write a Dockerfile for any repository that needs one, and ${compose}: every`,
-        'part of the product, and a service or stand-in for every dependency that is missing.',
-        'Every rule about development mode, ports, watchers, health checks, images and build',
-        'caches applies to this step, including proving the start command in the image.',
-        'Refer to the env file from the stack as the rules say, and use variable names freely —',
-        'the next step writes the files and fills in the values.',
-      ],
+      title: options.localSetup
+        ? 'Run your product the way your team does locally'
+        : 'Give every part of your product a container',
+      scope: options.localSetup
+        ? [
+            'Steps 1 to 5 of the instructions: read the workspace — its README files, scripts and',
+            'its own docker-compose.yml — and work out how the team runs it on a laptop.',
+            `From step 6, write ${compose} the LOCAL SETUP way: the repository’s own database and`,
+            'cache services, and each part of the app on its own development script in a stock',
+            'runtime image, the source bind-mounted, dependencies installed as it starts into a',
+            'named volume. No Dockerfile for an app part. Every rule about ports, 0.0.0.0 and',
+            'watchers still applies. Prove each start command by running it in that image.',
+            'Refer to the env file from the stack as the rules say, and use variable names freely —',
+            'the next step writes the files and fills in the values.',
+          ]
+        : [
+            'Steps 1 to 5 of the instructions: read the workspace, honour the components list and the',
+            'answers file, and work out everything the product depends on.',
+            `From step 6, write a Dockerfile for any repository that needs one, and ${compose}: every`,
+            'part of the product, and a service or stand-in for every dependency that is missing.',
+            'Every rule about development mode, ports, watchers, health checks, images and build',
+            'caches applies to this step, including proving the start command in the image.',
+            'Refer to the env file from the stack as the rules say, and use variable names freely —',
+            'the next step writes the files and fills in the values.',
+          ],
       later: [
         `the env files, ${envExample} and ${env}`,
         'mvpfy.yml',
@@ -290,8 +304,12 @@ function resumeBrief(
  * `instructions` is the complete setup prompt, already filled in for the
  * project, so this stays about how the work is divided and nothing else.
  */
-export function buildSetupUnits(project: Pick<Project, 'mode'>, instructions: string): AgentUnit[] {
-  const steps = plan(project);
+export function buildSetupUnits(
+  project: Pick<Project, 'mode'>,
+  instructions: string,
+  options: { localSetup?: boolean } = {}
+): AgentUnit[] {
+  const steps = plan(project, options);
   const bootstrapFile = configDirFor(project.mode) + BOOTSTRAP_FILE;
   return steps.map((step, index) => ({
     id: step.id,

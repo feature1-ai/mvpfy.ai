@@ -325,6 +325,40 @@ export class Git {
   }
 
   /**
+   * Move a checkout that already exists to what a branch on the remote holds
+   * now, in place: the running product has its source bind-mounted from
+   * here, so the directory itself must stay. Says the commit it was on and
+   * the one it is on now. Anything uncommitted in it is discarded — it is a
+   * test link's copy, never a person's.
+   */
+  async switchDetached(
+    tenantId: string,
+    repo: ExecutionRepository,
+    branch: string,
+    dir: string
+  ): Promise<{ from: string; to: string }> {
+    if (!validRef(branch)) throw new Error(`Refusing an unusable branch name: ${branch}`);
+    if (!this.layout.contains(dir)) throw new Error(`Refusing to switch ${dir}`);
+    await this.ensureClone(tenantId, repo);
+    const from = (await this.git(dir, 'rev-parse HEAD')).trim();
+    const ref = `refs/remotes/origin/${branch}`;
+    await this.git(dir, `checkout --force --detach ${posixQuote(ref)}`);
+    const to = (await this.git(dir, 'rev-parse HEAD')).trim();
+    return { from, to };
+  }
+
+  /** The files that differ between two commits, as paths in the repository. */
+  async changedBetween(dir: string, from: string, to: string): Promise<string[]> {
+    if (from === to) return [];
+    if (![from, to].every((c) => /^[0-9a-f]{7,40}$/i.test(c))) return [];
+    const out = await this.git(dir, `diff --name-only ${from} ${to}`);
+    return out
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+  }
+
+  /**
    * A checkout of one commit, detached, for running the checks on the base
    * of a build. Made afresh each time; removed with removeDir.
    */
@@ -627,7 +661,8 @@ export function removeThroughEngine(
     }
     const res = await runner.run(
       `docker run --rm -v ${posixQuote(`${dir}:/w`)} ${CLEANER_IMAGE} find /w -mindepth 1 -delete`,
-      { cwd: '/', env, timeoutMs: 5 * 60_000 }
+      // From beside it: the sandbox runs commands only under the work volume.
+      { cwd: path.dirname(dir), env, timeoutMs: 5 * 60_000 }
     );
     if (res.code !== 0) {
       throw new Error(

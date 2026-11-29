@@ -17,7 +17,9 @@ import {
   serviceOnPort,
   entryOf,
   seedCommandOf,
+  recipeDigest,
   startPreview,
+  switchPreview,
   stopPreview,
 } from './preview';
 
@@ -266,6 +268,40 @@ describe('starting and stopping a test link', () => {
     expect(seed?.env?.DOCKER_HOST).toBe('tcp://mvpfy-engine-acme:2375');
   });
 
+  it('switches the running product in place: no clearing, no seed, recreated only for new dependencies', async () => {
+    const checkout = prepared();
+    const runner = new ScriptedRunner().when(/up -d/, { code: 0 });
+    const fetchImpl = (async () => new Response('', { status: 200 })) as unknown as typeof fetch;
+    const deps = {
+      runner,
+      env: { DOCKER_HOST: 'tcp://mvpfy-engine-acme:2375' },
+      engineHostname: 'mvpfy-engine-acme',
+      fetchImpl,
+      log: () => {},
+      sleep: async () => {},
+    };
+    const record = await switchPreview(checkout, meta, deps, undefined, {
+      recreate: false,
+      rebuild: false,
+    });
+    expect(record).toMatchObject({ name: 'pabcdefghijkl', branch: 'mvpfy/x', port: 4000 });
+    expect(runner.calls.map((c) => c.command)).toEqual([
+      'docker compose -f .mvpfy/docker-compose.mvpfy.yml --project-directory . up -d --remove-orphans',
+    ]);
+    expect(runner.calls[0]?.env?.COMPOSE_PROJECT_NAME).toBe('pabcdefghijkl');
+    await switchPreview(checkout, meta, deps, undefined, { recreate: true, rebuild: false });
+    expect(runner.calls.at(-1)?.command).toContain('up -d --remove-orphans --force-recreate');
+  });
+
+  it('knows a recipe set up again from the one a link was started on', () => {
+    const recipe = path.join(root, 'recipes', 'r1');
+    write(recipe, { 'mvpfy.yml': MANIFEST, 'docker-compose.mvpfy.yml': 'services: {}\n' });
+    const first = recipeDigest(recipe);
+    expect(recipeDigest(recipe)).toBe(first);
+    write(recipe, { 'docker-compose.mvpfy.yml': 'services: { app: {} }\n' });
+    expect(recipeDigest(recipe)).not.toBe(first);
+  });
+
   it('says so when the containers start and nothing answers', async () => {
     const checkout = prepared();
     const runner = new ScriptedRunner().when(/up -d/, { code: 0 });
@@ -484,5 +520,88 @@ describe("checking a chat's change in the link's own service", () => {
     expect(call?.cwd).toBe('/w/previews/pabcdefghijkl/r1');
     expect(call?.env?.COMPOSE_PROJECT_NAME).toBe('pabcdefghijkl');
     expect(() => inLinkService(runner, '/w', 'pabcdefghijkl', 'app; rm')).toThrow(/Not a service/);
+  });
+});
+
+describe('a local setup, the way the team runs it', () => {
+  it('is what a runner is told to set up, and the desktop is not', async () => {
+    const { buildSetupPrompt, LOCAL_SETUP_NOTE } = await import('../shared/setupPrompt');
+    const { buildSetupUnits } = await import('../shared/setupUnits');
+    const project = { mode: 'linked' as const, localPath: '/w', basePort: 4000 };
+    const hosted = buildSetupPrompt('{workspaceNote}', {
+      project,
+      regenerate: false,
+      onWindows: false,
+      portBlock: 10,
+      localSetup: true,
+    });
+    expect(hosted).toContain(LOCAL_SETUP_NOTE);
+    expect(LOCAL_SETUP_NOTE).toContain('repository’s own docker-compose.yml');
+    expect(LOCAL_SETUP_NOTE).toContain('Do NOT write a Dockerfile');
+    const desktop = buildSetupPrompt('{workspaceNote}', {
+      project,
+      regenerate: false,
+      onWindows: false,
+      portBlock: 10,
+    });
+    expect(desktop).not.toContain('LOCAL SETUP');
+    expect(buildSetupUnits({ mode: 'linked' }, 'x', { localSetup: true })[0]?.title).toBe(
+      'Run your product the way your team does locally'
+    );
+    expect(buildSetupUnits({ mode: 'linked' }, 'x')[0]?.title).toBe(
+      'Give every part of your product a container'
+    );
+  });
+
+  it('takes `-` as every base branch on the command line', () => {
+    expect(commandFrom(['node', 'index.js', 'preview', '-', 'pabcdefghijkl'])).toEqual({
+      name: 'preview',
+      branch: '-',
+      preview: 'pabcdefghijkl',
+    });
+    expect(() => commandFrom(['node', 'index.js', 'preview', '--x', 'pabcdefghijkl'])).toThrow();
+  });
+});
+
+describe('switching the running checkout to a branch', () => {
+  it('moves each repository in place, and says when dependencies changed', async () => {
+    const { switchWorkspace } = await import('./workspaceCheckout');
+    const base = path.join(root, 'previews', 'pabcdefghijkl');
+    const repos = [
+      {
+        id: 'a'.repeat(8) + '-0000-4000-8000-' + '0'.repeat(12),
+        name: 'api',
+        url: 'https://github.com/o/api.git',
+        base_branch: 'main',
+      },
+      {
+        id: 'b'.repeat(8) + '-0000-4000-8000-' + '0'.repeat(12),
+        name: 'web',
+        url: 'https://github.com/o/web.git',
+        base_branch: 'main',
+      },
+    ];
+    fs.mkdirSync(path.join(base, 'workspace', 'api', '.git'), { recursive: true });
+    const switched: string[] = [];
+    const fresh: string[] = [];
+    const git = {
+      switchDetached: async (_t: string, repo: { name: string }, branch: string) => {
+        switched.push(`${repo.name}@${branch}`);
+        return { from: '1'.repeat(40), to: '2'.repeat(40) };
+      },
+      changedBetween: async () => ['package-lock.json', 'src/app.ts'],
+      detachedCheckout: async (_t: string, repo: { name: string }, branch: string) => {
+        fresh.push(`${repo.name}@${branch}`);
+        return '3'.repeat(40);
+      },
+    };
+    const result = await switchWorkspace(git, 't', repos, base, (repo) =>
+      repo.name === 'api' ? 'mvpfy/x' : 'main'
+    );
+    // Already there: switched in place. Not there yet: checked out.
+    expect(switched).toEqual(['api@mvpfy/x']);
+    expect(fresh).toEqual(['web@main']);
+    expect(result.dependenciesChanged).toEqual(['api/package-lock.json']);
+    expect(result.commits.api).toEqual({ branch: 'mvpfy/x', commit: '2'.repeat(40) });
   });
 });

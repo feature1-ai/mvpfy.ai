@@ -33,6 +33,8 @@ export const RECIPE_BASE_PORT = 4000;
 const PORT_BLOCK = 10;
 
 export interface PrepareDeps {
+  /** Set the product up the way its team runs it locally (LOCAL_SETUP_NOTE). */
+  localSetup?: boolean;
   agent: AgentRunner;
   /** Runs the checks' commands, in the sandbox. */
   checks: CommandRunner;
@@ -158,11 +160,12 @@ export async function prepareCheckout(
     regenerate: false,
     onWindows: false,
     portBlock: PORT_BLOCK,
-    // A runner keeps one setup running and switches it between branches.
-    localSetup: true,
+    // The team's own local setup, kept running and switched between branches;
+    // otherwise every part in containers made for mvpfy, a stack per link.
+    localSetup: deps.localSetup === true,
   });
   const units = buildSetupUnits({ mode: 'linked' }, instructions + guidanceBlock(deps.guidance), {
-    localSetup: true,
+    localSetup: deps.localSetup === true,
   });
   const questionsFile = path.join(checkout, RECIPE_DIR, QUESTIONS_FILE);
   const checks = access(checkout, deps.checks, deps.checkEnv);

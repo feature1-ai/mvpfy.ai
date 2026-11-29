@@ -53,7 +53,8 @@ export type WorkerCommand =
   /** With none, show the project; with some, set it. */
   | { name: 'project'; repositories: string[] }
   | { name: 'implement'; feature: string }
-  | { name: 'prepare' }
+  /** `prepare local`: the team's own local setup, kept running (see shared/setupPrompt.ts). */
+  | { name: 'prepare'; local?: boolean }
   | { name: 'doctor' }
   | { name: 'preview'; branch: string; preview: string; web?: string; expo?: string }
   | { name: 'preview-stop'; preview: string }
@@ -81,6 +82,7 @@ export function commandFrom(argv: string[]): WorkerCommand {
   ) {
     return { name };
   }
+  if (name === 'prepare' && rest.length === 1 && rest[0] === 'local') return { name, local: true };
   if (name === 'preview' && plain && rest.length === 2) {
     return { name, branch: rest[0] ?? '', preview: rest[1] ?? '' };
   }

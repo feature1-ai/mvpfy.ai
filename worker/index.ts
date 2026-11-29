@@ -814,7 +814,7 @@ async function knowRepositories(): Promise<void> {
   );
 }
 
-export async function prepare(): Promise<number> {
+export async function prepare(options: { local?: boolean } = {}): Promise<number> {
   ensureSignInFolders();
   await knowRepositories();
   const { repos, tenantId, root, recipeDir, key } = projectContext();
@@ -861,6 +861,7 @@ export async function prepare(): Promise<number> {
       agentKind: config.agent,
       ...(config.agentModel ? { agentModel: config.agentModel } : {}),
       template: setupTemplate(),
+      localSetup: options.local === true,
       ...(readGuidance(root) ? { guidance: readGuidance(root) } : {}),
       log,
     }
@@ -1183,7 +1184,7 @@ if (require.main === module) {
     if (command.name === 'setup') process.exit(await setup());
     if (command.name === 'project') process.exit(project(command.repositories));
     if (command.name === 'implement') process.exit(await implement(command.feature));
-    if (command.name === 'prepare') process.exit(await prepare());
+    if (command.name === 'prepare') process.exit(await prepare({ local: command.local === true }));
     if (command.name === 'review') process.exit(await review(command.execution));
     if (command.name === 'chat') process.exit(await chat(command.preview, command.conversation));
     if (command.name === 'chat-undo') {

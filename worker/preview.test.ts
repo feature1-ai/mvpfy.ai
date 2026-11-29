@@ -560,6 +560,11 @@ describe('a local setup, the way the team runs it', () => {
       preview: 'pabcdefghijkl',
     });
     expect(() => commandFrom(['node', 'index.js', 'preview', '--x', 'pabcdefghijkl'])).toThrow();
+    expect(commandFrom(['node', 'index.js', 'prepare', 'local'])).toEqual({
+      name: 'prepare',
+      local: true,
+    });
+    expect(commandFrom(['node', 'index.js', 'prepare'])).toEqual({ name: 'prepare' });
   });
 });
 

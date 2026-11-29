@@ -605,3 +605,29 @@ describe('switching the running checkout to a branch', () => {
     expect(result.commits.api).toEqual({ branch: 'mvpfy/x', commit: '2'.repeat(40) });
   });
 });
+
+describe('carrying a setup on from an earlier run', () => {
+  it('puts back what finished steps wrote, and only for the same instructions', async () => {
+    const { ProgressFile } = await import('./prepare');
+    const dir = path.join(root, 'prog');
+    const recipe = path.join(dir, 'checkout', '.mvpfy');
+    const file = path.join(dir, 'recipes', 'r1.progress.json');
+    write(recipe, { 'docker-compose.mvpfy.yml': 'services: {}\n' });
+    const unit = { id: 'containers' } as never;
+    const first = new ProgressFile(file, 'k1', recipe);
+    expect(first.resume()).toEqual([]);
+    first.markDone(unit);
+    // A fresh checkout, as every run makes.
+    fs.rmSync(recipe, { recursive: true, force: true });
+    expect(new ProgressFile(file, 'k1', recipe).resume()).toEqual(['containers']);
+    expect(fs.readFileSync(path.join(recipe, 'docker-compose.mvpfy.yml'), 'utf8')).toBe(
+      'services: {}\n'
+    );
+    // Set up another way: nothing carries over.
+    fs.rmSync(recipe, { recursive: true, force: true });
+    const other = new ProgressFile(file, 'k2', recipe);
+    expect(other.resume()).toEqual([]);
+    expect(other.isDone(unit)).toBe(false);
+    expect(fs.existsSync(recipe)).toBe(false);
+  });
+});

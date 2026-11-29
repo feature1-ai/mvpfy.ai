@@ -880,6 +880,7 @@ export async function prepare(): Promise<number> {
     await clearEngine({ runner: untrusted, env: checkEnvironment, log }, checkout);
   }
   fs.rmSync(recipeDir + '.progress.json', { force: true });
+  fs.rmSync(recipeDir + '.progress.json.recipe', { recursive: true, force: true });
   log(`set up: ${repos.map((r) => r.name).join(', ')} can now be started for a test link`);
   return 0;
 }

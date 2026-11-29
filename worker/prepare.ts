@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { AgentUnit, repairPromptFor } from '../shared/agentUnits';
@@ -52,23 +53,75 @@ export type PrepareOutcome =
   | { kind: 'questions'; questions: string[] }
   | { kind: 'failed'; step: string; reason: string };
 
-/** Finished steps, kept so that running prepare again carries on rather than starting over. */
-class ProgressFile {
-  constructor(private readonly file: string) {}
+/**
+ * Finished steps, kept so that running prepare again carries on rather than
+ * starting over.
+ *
+ * Each run sets up a fresh checkout, so a finished step is only worth
+ * anything with what it wrote: the recipe folder as it stood after the step
+ * is kept beside the progress and put back when a run carries on. And it is
+ * kept for these instructions only — setup asked for differently (another
+ * way of setting up, other guidance) starts again from the first step rather
+ * than building on steps written for something else.
+ */
+export class ProgressFile {
+  private readonly saved: string;
+
+  constructor(
+    private readonly file: string,
+    private readonly key: string,
+    private readonly recipe: string
+  ) {
+    this.saved = `${file}.recipe`;
+  }
+
   private read(): string[] {
     try {
-      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8')) as { done?: unknown };
+      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8')) as {
+        done?: unknown;
+        key?: unknown;
+      };
+      if (raw.key !== this.key) return [];
       return Array.isArray(raw.done) ? raw.done.filter((id) => typeof id === 'string') : [];
     } catch {
       return [];
     }
   }
+
+  /**
+   * Before a run: carry on from what was kept, putting the recipe folder back,
+   * or start clean. Says which steps carry over.
+   */
+  resume(): string[] {
+    const done = this.read();
+    if (done.length === 0 || !fs.existsSync(this.saved)) {
+      this.reset();
+      return [];
+    }
+    fs.rmSync(this.recipe, { recursive: true, force: true });
+    fs.cpSync(this.saved, this.recipe, { recursive: true });
+    return done;
+  }
+
+  reset(): void {
+    fs.rmSync(this.file, { force: true });
+    fs.rmSync(this.saved, { recursive: true, force: true });
+  }
+
   isDone(unit: AgentUnit): boolean {
     return this.read().includes(unit.id);
   }
+
   markDone(unit: AgentUnit): void {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, JSON.stringify({ done: [...this.read(), unit.id] }));
+    fs.rmSync(this.saved, { recursive: true, force: true });
+    if (fs.existsSync(this.recipe)) {
+      fs.cpSync(this.recipe, this.saved, {
+        recursive: true,
+        filter: (src) => path.basename(src) !== QUESTIONS_FILE,
+      });
+    }
+    fs.writeFileSync(this.file, JSON.stringify({ key: this.key, done: [...this.read(), unit.id] }));
   }
 }
 
@@ -150,7 +203,19 @@ export async function prepareCheckout(
     },
   };
 
-  const result = await runUnits(units, driver, new ProgressFile(progressFile), {
+  const progress = new ProgressFile(
+    progressFile,
+    crypto
+      .createHash('sha256')
+      .update(units.map((u) => u.promptText).join('\0'))
+      .digest('hex')
+      .slice(0, 16),
+    path.join(checkout, RECIPE_DIR)
+  );
+  const carried = progress.resume();
+  if (carried.length > 0)
+    deps.log(`carrying on from an earlier run: ${carried.join(', ')} already done`);
+  const result = await runUnits(units, driver, progress, {
     maxAttempts: 3,
   });
   if (result.kind === 'completed') return { kind: 'done' };

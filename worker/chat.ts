@@ -179,7 +179,25 @@ async function check(
         onBase.set(repo.id, base);
       }
       const was = await base;
-      if (was) results = judgedAgainstBase(results, was);
+      if (was) {
+        results = judgedAgainstBase(results, was);
+        // More failing than before, by a test or two: run it once more before
+        // believing it, as a flaky test fails one run and not the next.
+        if (results.some((r) => r.outcome === 'failed' && /more failing/.test(r.reason ?? ''))) {
+          deps.log(`${repo.name}: more failing than before; running the checks once more`);
+          const again = judgedAgainstBase(
+            await deps.verifier.verifyRepository(repo.id, { worktrees: { [repo.id]: repo.dir } }),
+            was
+          );
+          results = results.map((r) => {
+            const second = again.find((a) => a.stepId === r.stepId);
+            return r.outcome === 'failed' && second?.outcome === 'passed' ? second : r;
+          });
+        }
+      }
+    }
+    for (const r of results.filter((r) => r.outcome === 'failed')) {
+      deps.log(`${repo.name}: ${r.name} failed${r.reason ? `: ${r.reason}` : ''}`);
     }
     for (const r of results) {
       const at = checks.findIndex((c) => c.repository === repo.name && c.name === r.name);

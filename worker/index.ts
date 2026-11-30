@@ -640,6 +640,15 @@ export async function chat(name: string, conversation: string): Promise<number> 
   const connection = new Feature1ConnectionStore(secretsDirFrom()).load();
   if (connection) ctx.redactor.remember(connection.token);
   const verifier = new Verifier(untrusted, ctx.redactor, checkEnvironment);
+  /** The checks on one commit, in a checkout kept for this conversation's checks. */
+  const checkAt = async (repositoryId: string, commit: string) => {
+    const authorised = ctx.repos.find((r) => r.id === repositoryId);
+    if (!authorised) throw new Error(`${repositoryId} is not one of this link's repositories`);
+    const dir = path.join(ctx.dir, 'check', repositoryId);
+    if (fs.existsSync(path.join(dir, '.git'))) await ctx.git.moveDetached(dir, commit);
+    else await ctx.git.commitCheckout(ctx.tenantId, authorised, commit, dir);
+    return verifier.verifyRepository(repositoryId, { worktrees: { [repositoryId]: dir } });
+  };
   try {
     const outcome = await chatTurn(ctx.workspace, ctx.chatRepos, request, {
       agent: new CliAgentRunner(untrusted, agentEnvironment),
@@ -648,7 +657,15 @@ export async function chat(name: string, conversation: string): Promise<number> 
       git: ctx.git,
       // In the sandbox, on the whole checkout, as a build's are: a part of the
       // product's running containers sees only its own folder.
-      verifier,
+      verifier: {
+        // The change as committed, in the conversation's own check checkout:
+        // the running product's folders hold its containers' installs, not
+        // the checks', and the base is checked in the same place.
+        verifyRepository: async (repositoryId, opts) => {
+          const head = await ctx.git.headCommit(opts.worktrees[repositoryId] ?? '');
+          return checkAt(repositoryId, head);
+        },
+      },
       baseline: async (repo, commit) => {
         if (!/^[0-9a-f]{40}$/.test(commit)) return null;
         const kept = path.join(ctx.dir, 'base-checks', `${repo.id}-${commit}.json`);
@@ -657,20 +674,10 @@ export async function chat(name: string, conversation: string): Promise<number> 
         } catch {
           // Not run on this commit yet.
         }
-        const authorised = ctx.repos.find((r) => r.id === repo.id);
-        if (!authorised) return null;
-        const dir = path.join(ctx.dir, 'base', repo.id);
-        try {
-          await ctx.git.commitCheckout(ctx.tenantId, authorised, commit, dir);
-          const results = await verifier.verifyRepository(repo.id, {
-            worktrees: { [repo.id]: dir },
-          });
-          fs.mkdirSync(path.dirname(kept), { recursive: true });
-          fs.writeFileSync(kept, JSON.stringify(results));
-          return results;
-        } finally {
-          await ctx.git.removeCheckout(ctx.tenantId, repo.id, dir).catch(() => undefined);
-        }
+        const results = await checkAt(repo.id, commit);
+        fs.mkdirSync(path.dirname(kept), { recursive: true });
+        fs.writeFileSync(kept, JSON.stringify(results));
+        return results;
       },
       pullRequests: new PullRequests(ctx.runner, ctx.redactor, process.env, ctx.credentials.gh),
       note: (body) =>

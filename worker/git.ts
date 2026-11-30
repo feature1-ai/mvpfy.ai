@@ -382,6 +382,13 @@ export class Git {
     });
   }
 
+  /** Move a checkout made by commitCheckout to another commit, keeping what it ignores (its installs). */
+  async moveDetached(dir: string, commit: string): Promise<void> {
+    if (!/^[0-9a-f]{7,40}$/i.test(commit)) throw new Error(`Not a commit: ${commit}`);
+    if (!this.layout.contains(dir)) throw new Error(`Refusing to move ${dir}`);
+    await this.git(dir, `checkout --force --detach ${posixQuote(commit)}`);
+  }
+
   /** Take a checkout made by commitCheckout away again. */
   async removeCheckout(tenantId: string, repositoryId: string, dir: string): Promise<void> {
     const clone = this.layout.cloneDir(tenantId, repositoryId);

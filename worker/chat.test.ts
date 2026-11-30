@@ -204,6 +204,42 @@ describe('a conversation beside a test link', () => {
     expect(outcome.notPushed).toMatch(/does not include/);
   });
 
+  it('pushes a change on the base branches to a branch of its own, opening its pull request', async () => {
+    const w = world({ replies: ['Done.\nChanged: yes\nRestart: no'], edits: [true] });
+    const opened: string[] = [];
+    w.deps.pullRequests.ensure = async (target) => (
+      opened.push(`${target.headBranch} -> ${target.baseBranch}: ${target.title}`),
+      { url: 'https://github.com/feature1-ai/thankyoudoctor/pull/9', number: 9 } as never
+    );
+    const onBase = { ...repo, branch: null };
+    const outcome = await chatTurn(
+      repo.dir,
+      [onBase],
+      { ...request, title: 'Rename the menu', newBranch: 'mvpfy/chat-abc123' },
+      w.deps
+    );
+    expect(outcome).toMatchObject({
+      pushed: true,
+      branch: 'mvpfy/chat-abc123',
+      pullRequest: 'https://github.com/feature1-ai/thankyoudoctor/pull/9',
+    });
+    expect(w.calls).toContain('push mvpfy/chat-abc123');
+    expect(opened).toEqual([`mvpfy/chat-abc123 -> ${repo.base}: Rename the menu`]);
+    expect(w.calls.some((c) => c.startsWith('pr comment'))).toBe(false);
+  });
+
+  it('never takes a base-branch change to a branch that is not mvpfy’s', async () => {
+    const w = world({ replies: ['Done.\nChanged: yes\nRestart: no'], edits: [true] });
+    w.deps.pullRequests.ensure = async () => ({}) as never;
+    const outcome = await chatTurn(
+      repo.dir,
+      [{ ...repo, branch: null }],
+      { ...request, newBranch: 'main' },
+      w.deps
+    );
+    expect(outcome.pushed).toBe(false);
+  });
+
   it('undoes a change, in the link and in the pull request', async () => {
     const w = world({ replies: [], edits: [] });
     expect(await chatUndo([repo], ['sha2000000000', 'sha3000000000'], w.deps)).toEqual({

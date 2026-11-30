@@ -680,6 +680,19 @@ export async function chat(name: string, conversation: string): Promise<number> 
       questionsFile: path.join(ctx.dir, 'questions.md'),
       log,
     });
+    if (outcome.branch) {
+      // The environment now shows that branch: the next turn adds to it.
+      const recordFile = path.join(ctx.root, 'previews', `${name}.json`);
+      try {
+        const record = JSON.parse(fs.readFileSync(recordFile, 'utf8')) as Record<string, unknown>;
+        fs.writeFileSync(
+          recordFile,
+          JSON.stringify({ ...record, branch: outcome.branch }, null, 2)
+        );
+      } catch {
+        // No record to move along; mvpfy-cloud still hears the branch.
+      }
+    }
     process.stdout.write(`${chatLine('turn', outcome)}\n`);
     return outcome.error && !outcome.changed ? 1 : 0;
   } finally {

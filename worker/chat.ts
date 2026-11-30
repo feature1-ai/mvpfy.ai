@@ -32,6 +32,11 @@ export interface ChatRequest {
   title: string;
   /** Who sent it, as Feature1 knows them. */
   by?: string;
+  /**
+   * A change made while the environment shows its base branches: the branch
+   * to push it to, opening a pull request of its own. Never the base itself.
+   */
+  newBranch?: string;
 }
 
 /** One repository of the link's checkout. */
@@ -68,6 +73,8 @@ export interface ChatOutcome {
   /** Why a change was kept back from the pull request. */
   notPushed: string | null;
   pullRequest: string | null;
+  /** The branch a change on the base branches was pushed to, opening its pull request. */
+  branch?: string;
   noted: boolean;
   restarted: boolean;
 }
@@ -89,7 +96,8 @@ export interface ChatDeps {
     | 'resetTo'
   >;
   verifier: Pick<Verifier, 'verifyRepository'>;
-  pullRequests: Pick<PullRequests, 'findExisting' | 'comment'>;
+  pullRequests: Pick<PullRequests, 'findExisting' | 'comment'> &
+    Partial<Pick<PullRequests, 'ensure'>>;
   /** A note on the work item in Feature1; false when it could not be made. */
   note: (body: string) => Promise<boolean>;
   /** Restart the link's stack, for a change it only picks up that way. */
@@ -305,6 +313,20 @@ export async function chatTurn(
       : `Its checks could not run, so it was not added to the pull request. ${failure.reason.split('\n')[0]}`;
     return outcome;
   }
+  // On the base branches: a branch of its own, and a pull request for it.
+  const fresh = new Set<string>();
+  if (
+    request.newBranch &&
+    /^mvpfy\/[a-z0-9][a-z0-9-]{0,80}$/.test(request.newBranch) &&
+    deps.pullRequests.ensure
+  ) {
+    for (const repo of repos) {
+      if (!changed.has(repo.id) || repo.branch) continue;
+      if (request.newBranch === repo.base) continue;
+      repo.branch = request.newBranch;
+      fresh.add(repo.id);
+    }
+  }
   const offBranch = repos.filter((r) => changed.has(r.id) && !r.branch);
   if (offBranch.length > 0) {
     outcome.notPushed =
@@ -330,6 +352,27 @@ export async function chatTurn(
   for (const repo of repos.filter((r) => changed.has(r.id))) {
     const github = PullRequests.repoFrom(await deps.git.originUrl(repo.dir));
     if (!github || !repo.branch) continue;
+    if (fresh.has(repo.id) && deps.pullRequests.ensure) {
+      const made = await deps.pullRequests
+        .ensure({
+          worktree: repo.dir,
+          owner: github.owner,
+          name: github.name,
+          headBranch: repo.branch,
+          baseBranch: repo.base,
+          title: request.title,
+          body: `${body}
+
+_Opened by mvpfy from a chat in the MVP environment._`,
+        })
+        .catch((error: Error) => {
+          deps.log(`no pull request for ${repo.name}: ${error.message}`);
+          return null;
+        });
+      outcome.branch = repo.branch;
+      if (made) outcome.pullRequest ??= made.url;
+      continue;
+    }
     const pr = await deps.pullRequests.findExisting({
       worktree: repo.dir,
       owner: github.owner,

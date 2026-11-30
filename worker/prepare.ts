@@ -247,6 +247,20 @@ export function applyRecipe(recipeDir: string, checkout: string): void {
     throw new Error('This project has not been prepared. Run `prepare` first.');
   }
   const into = path.join(checkout, RECIPE_DIR);
-  fs.rmSync(into, { recursive: true, force: true });
-  fs.cpSync(recipeDir, into, { recursive: true });
+  // Over what is there, not removed and made again: a running product
+  // bind-mounts folders in here (stand-ins, init scripts), and a folder made
+  // again is not the one its containers see. What the recipe no longer has
+  // still goes.
+  fs.cpSync(recipeDir, into, { recursive: true, force: true });
+  prune(into, recipeDir);
+}
+
+/** Remove from `dir` whatever `like` does not have, keeping the folders both have. */
+function prune(dir: string, like: string): void {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const here = path.join(dir, entry.name);
+    const there = path.join(like, entry.name);
+    if (!fs.existsSync(there)) fs.rmSync(here, { recursive: true, force: true });
+    else if (entry.isDirectory() && fs.statSync(there).isDirectory()) prune(here, there);
+  }
 }

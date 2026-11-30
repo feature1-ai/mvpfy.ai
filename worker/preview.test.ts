@@ -196,6 +196,25 @@ describe('preparing a product', () => {
     expect(fs.existsSync(path.join(branch, '.mvpfy', 'old.txt'))).toBe(false);
     expect(() => applyRecipe(path.join(root, 'nothing'), branch)).toThrow(/prepare/);
   });
+
+  it('lays the recipe over the folders a running product mounts, not new ones in their place', () => {
+    const recipe = path.join(root, 'recipes', 'r2');
+    write(recipe, {
+      'mvpfy.yml': MANIFEST,
+      'stand-ins/public/icon.png': 'new\n',
+    });
+    const branch = path.join(root, 'live');
+    write(branch, {
+      '.mvpfy/stand-ins/public/icon.png': 'old\n',
+      '.mvpfy/stand-ins/public/gone.png': 'x\n',
+    });
+    const mounted = fs.statSync(path.join(branch, '.mvpfy', 'stand-ins', 'public')).ino;
+    applyRecipe(recipe, branch);
+    const folder = path.join(branch, '.mvpfy', 'stand-ins', 'public');
+    expect(fs.statSync(folder).ino).toBe(mounted);
+    expect(fs.readFileSync(path.join(folder, 'icon.png'), 'utf8')).toBe('new\n');
+    expect(fs.existsSync(path.join(folder, 'gone.png'))).toBe(false);
+  });
 });
 
 describe('reading the recipe', () => {

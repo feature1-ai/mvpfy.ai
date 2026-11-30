@@ -163,6 +163,8 @@ export function failingCount(output: string): number | null {
     /^\s*Tests:?\s+(\d+) failed/m,
     /\b(\d+) failed(?:,| in |\s*\|)/,
     /\b(\d+) failing\b/,
+    // ESLint: `✖ 12 problems (3 errors, 9 warnings)`; only errors fail it.
+    /\b\d+ problems? \((\d+) errors?/,
   ];
   for (const pattern of patterns) {
     const found = text.match(pattern)?.[1];

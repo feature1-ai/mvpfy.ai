@@ -15,10 +15,7 @@ import {
   PreviewRecord,
   clearEngine,
   previewComment,
-  inLinkService,
-  mainServiceOf,
   recipeDigest,
-  recipeManifest,
   restartPreview,
   startPreview,
   stopPreview,
@@ -74,7 +71,7 @@ import { feature1Step, githubStep, runSetup } from './setup';
 import { ShellSetupCommands, TerminalIo } from './setupIo';
 import { ensureSignInFolders } from './signInFolders';
 import { Feature1Transport } from './transport';
-import { Verifier } from './verify';
+import { VerificationResult, Verifier } from './verify';
 import { Worker } from './worker';
 
 /**
@@ -584,18 +581,11 @@ async function chatContext(name: string, conversation: string) {
   }
   const dir = path.join(root, 'conversations', name);
   fs.mkdirSync(dir, { recursive: true });
-  // A product in one repository is checked inside its running main service.
-  let service: string | null = null;
-  if (repos.length === 1) {
-    try {
-      service = mainServiceOf(recipeManifest(workspace));
-    } catch {
-      service = null;
-    }
-  }
   const sessionFile = path.join(dir, `${conversation}.session.json`);
   return {
     root,
+    tenantId,
+    repos,
     config,
     redactor,
     runner,
@@ -604,7 +594,6 @@ async function chatContext(name: string, conversation: string) {
     workspace,
     chatRepos,
     dir,
-    service,
     session: {
       load: (): ChatSession | null => {
         try {
@@ -650,20 +639,39 @@ export async function chat(name: string, conversation: string): Promise<number> 
   );
   const connection = new Feature1ConnectionStore(secretsDirFrom()).load();
   if (connection) ctx.redactor.remember(connection.token);
+  const verifier = new Verifier(untrusted, ctx.redactor, checkEnvironment);
   try {
     const outcome = await chatTurn(ctx.workspace, ctx.chatRepos, request, {
       agent: new CliAgentRunner(untrusted, agentEnvironment),
       agentKind: ctx.config.agent,
       ...(ctx.config.agentModel ? { agentModel: ctx.config.agentModel } : {}),
       git: ctx.git,
-      verifier: ctx.service
-        ? new Verifier(
-            inLinkService(untrusted, ctx.workspace, name, ctx.service),
-            ctx.redactor,
-            checkEnvironment,
-            { install: false }
-          )
-        : new Verifier(untrusted, ctx.redactor, checkEnvironment),
+      // In the sandbox, on the whole checkout, as a build's are: a part of the
+      // product's running containers sees only its own folder.
+      verifier,
+      baseline: async (repo, commit) => {
+        if (!/^[0-9a-f]{40}$/.test(commit)) return null;
+        const kept = path.join(ctx.dir, 'base-checks', `${repo.id}-${commit}.json`);
+        try {
+          return JSON.parse(fs.readFileSync(kept, 'utf8')) as VerificationResult[];
+        } catch {
+          // Not run on this commit yet.
+        }
+        const authorised = ctx.repos.find((r) => r.id === repo.id);
+        if (!authorised) return null;
+        const dir = path.join(ctx.dir, 'base', repo.id);
+        try {
+          await ctx.git.commitCheckout(ctx.tenantId, authorised, commit, dir);
+          const results = await verifier.verifyRepository(repo.id, {
+            worktrees: { [repo.id]: dir },
+          });
+          fs.mkdirSync(path.dirname(kept), { recursive: true });
+          fs.writeFileSync(kept, JSON.stringify(results));
+          return results;
+        } finally {
+          await ctx.git.removeCheckout(ctx.tenantId, repo.id, dir).catch(() => undefined);
+        }
+      },
       pullRequests: new PullRequests(ctx.runner, ctx.redactor, process.env, ctx.credentials.gh),
       note: (body) =>
         connection

@@ -6,7 +6,8 @@ import { RunSession } from '../shared/types';
 import { AgentKind, AgentRunner } from './agentRun';
 import { Git } from './git';
 import { PullRequests } from './prs';
-import { Verifier, canReport } from './verify';
+import { judgedAgainstBase } from './checks';
+import { VerificationResult, Verifier, canReport } from './verify';
 
 /**
  * A conversation beside a test link: the desktop App tab, hosted.
@@ -96,6 +97,12 @@ export interface ChatDeps {
     | 'resetTo'
   >;
   verifier: Pick<Verifier, 'verifyRepository'>;
+  /**
+   * The same checks on the commit the turn started from: a check that already
+   * failed there, with no more failing after the change, does not hold the
+   * change back (checks.ts judgedAgainstBase).
+   */
+  baseline?: (repository: ChatRepository, commit: string) => Promise<VerificationResult[] | null>;
   pullRequests: Pick<PullRequests, 'findExisting' | 'comment'> &
     Partial<Pick<PullRequests, 'ensure'>>;
   /** A note on the work item in Feature1; false when it could not be made. */
@@ -155,12 +162,25 @@ async function check(
   repos: ChatRepository[],
   changed: Set<string>,
   deps: ChatDeps,
-  checks: ChatCheck[]
+  checks: ChatCheck[],
+  before: Map<string, string>,
+  onBase: Map<string, Promise<VerificationResult[] | null>>
 ): Promise<{ reason: string; fixable: boolean } | null> {
   for (const repo of repos.filter((r) => changed.has(r.id))) {
-    const results = await deps.verifier.verifyRepository(repo.id, {
+    let results = await deps.verifier.verifyRepository(repo.id, {
       worktrees: { [repo.id]: repo.dir },
     });
+    const commit = before.get(repo.id);
+    if (deps.baseline && commit && !canReport(results, []).ok) {
+      let base = onBase.get(repo.id);
+      if (!base) {
+        deps.log(`${repo.name}: a check failed; comparing with the checks before this change`);
+        base = deps.baseline(repo, commit).catch(() => null);
+        onBase.set(repo.id, base);
+      }
+      const was = await base;
+      if (was) results = judgedAgainstBase(results, was);
+    }
     for (const r of results) {
       const at = checks.findIndex((c) => c.repository === repo.name && c.name === r.name);
       const row = { repository: repo.name, name: r.name, outcome: r.outcome };
@@ -240,6 +260,13 @@ export async function chatTurn(
   deps: ChatDeps
 ): Promise<ChatOutcome> {
   for (const repo of repos) await deps.git.exclude(repo.dir, '/.mvpfy/');
+  // Where each repository stood before this turn: what its checks are compared with.
+  const before = new Map<string, string>();
+  for (const repo of repos) {
+    const head = await deps.git.headCommit(repo.dir).catch(() => null);
+    if (head) before.set(repo.id, head);
+  }
+  const onBase = new Map<string, Promise<VerificationResult[] | null>>();
   const outcome: ChatOutcome = {
     reply: '',
     error: null,
@@ -276,7 +303,7 @@ export async function chatTurn(
   outcome.changed = true;
 
   const changed = new Set(outcome.commits.map((c) => c.repository));
-  let failure = await check(repos, changed, deps, outcome.checks);
+  let failure = await check(repos, changed, deps, outcome.checks, before, onBase);
   if (failure?.fixable) {
     deps.log('the checks failed after the change; giving the agent one go at fixing it');
     const repair = await ask(
@@ -297,7 +324,7 @@ export async function chatTurn(
     const fixes = await commitChanges(repos, deps, `${subject} (fixing its checks)`);
     outcome.commits.push(...fixes);
     for (const f of fixes) changed.add(f.repository);
-    failure = await check(repos, changed, deps, outcome.checks);
+    failure = await check(repos, changed, deps, outcome.checks, before, onBase);
   }
 
   if (restart) {

@@ -240,6 +240,37 @@ describe('a conversation beside a test link', () => {
     expect(outcome.pushed).toBe(false);
   });
 
+  it('does not hold a change back for checks that already failed before it', async () => {
+    const failing = (n: number) => ({
+      stepId: 't',
+      kind: 'test' as const,
+      name: 'npm test',
+      command: 'npm test',
+      repositoryId: 'r1',
+      outcome: 'failed' as const,
+      exitCode: 1,
+      durationMs: 1,
+      summary: '',
+      output: `Tests:       ${n} failed, 40 passed, 42 total`,
+    });
+    const run = (after: number) => {
+      const w = world({ replies: ['Done.\nChanged: yes\nRestart: no'], edits: [true] });
+      const asked: string[] = [];
+      w.deps.verifier = { verifyRepository: async () => [failing(after)] };
+      w.deps.baseline = async (_repo, commit) => (asked.push(commit), [failing(2)]);
+      return { w, asked };
+    };
+    const same = run(2);
+    const kept = await chatTurn(repo.dir, [repo], request, same.w.deps);
+    expect(kept.pushed).toBe(true);
+    expect(same.asked).toEqual(['sha3000000000']);
+    expect(kept.checks[0]?.outcome).toBe('passed');
+
+    const worse = run(3);
+    const held = await chatTurn(repo.dir, [repo], request, worse.w.deps);
+    expect(held.pushed).toBe(false);
+  });
+
   it('undoes a change, in the link and in the pull request', async () => {
     const w = world({ replies: [], edits: [] });
     expect(await chatUndo([repo], ['sha2000000000', 'sha3000000000'], w.deps)).toEqual({

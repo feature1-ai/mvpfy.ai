@@ -213,6 +213,7 @@ describe('checks read against the base branch', () => {
     expect(failingCount(VITEST(126))).toBe(126);
     expect(failingCount('Tests:       3 failed, 40 passed, 43 total')).toBe(3);
     expect(failingCount('✖ 12 problems (3 errors, 9 warnings)')).toBe(3);
+    expect(failingCount('# tests 1061\n# pass 935\n# fail 126\n# cancelled 0')).toBe(126);
     expect(failingCount('==== 2 failed, 10 passed in 1.2s ====')).toBe(2);
     expect(failingCount('  5 passing (2s)\n  1 failing')).toBe(1);
     expect(failingCount('Error: Cannot find module x')).toBeNull();

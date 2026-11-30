@@ -163,6 +163,8 @@ export function failingCount(output: string): number | null {
     /^\s*Tests:?\s+(\d+) failed/m,
     /\b(\d+) failed(?:,| in |\s*\|)/,
     /\b(\d+) failing\b/,
+    // node:test and other TAP reporters: `# fail 126`.
+    /^# fail (\d+)\s*$/m,
     // ESLint: `✖ 12 problems (3 errors, 9 warnings)`; only errors fail it.
     /\b\d+ problems? \((\d+) errors?/,
   ];

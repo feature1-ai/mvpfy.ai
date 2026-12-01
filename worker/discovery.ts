@@ -336,7 +336,14 @@ function partsOf(root: string): string[] {
   for (const parent of PART_PARENTS) {
     for (const name of dirs(path.join(root, parent))) parts.push(`${parent}/${name}`);
   }
-  for (const name of dirs(root)) if (PART_NAMES.includes(name)) parts.push(name);
+  // A known part name, or any top-level folder that is a package of its own:
+  // mcp-server beside backend and frontend was never checked, and its tests
+  // hung for want of its dependencies.
+  for (const name of dirs(root)) {
+    if (PART_NAMES.includes(name) || fs.existsSync(path.join(root, name, 'package.json'))) {
+      parts.push(name);
+    }
+  }
   return parts.sort();
 }
 
@@ -369,4 +376,28 @@ export function discoverChecks(root: string): FoundCheck[] {
     return rootCoversJs && fs.existsSync(path.join(folder, 'package.json')) ? [] : found;
   });
   return [...atRoot, ...parts];
+}
+
+/**
+ * The installs that give each JavaScript part of a repository its own
+ * dependencies, for the parts that keep them apart from the root's and have
+ * none yet. Run when the checkout is prepared, so the agent's own test runs
+ * find them too; the checks would otherwise install them only afterwards.
+ */
+export function partInstalls(root: string): Array<{ part: string; command: string }> {
+  const out: Array<{ part: string; command: string }> = [];
+  for (const part of partsOf(root)) {
+    const folder = path.join(root, part);
+    if (!fs.existsSync(path.join(folder, 'package.json'))) continue;
+    if (fs.existsSync(path.join(folder, 'node_modules'))) continue;
+    const runner = jsRunner(folder, root);
+    const command =
+      runner === 'npm'
+        ? fs.existsSync(path.join(folder, 'package-lock.json'))
+          ? 'npm ci --no-audit --no-fund'
+          : 'npm install --no-audit --no-fund'
+        : `corepack ${runner} install`;
+    out.push({ part, command });
+  }
+  return out;
 }

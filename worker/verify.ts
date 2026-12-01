@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkEnv } from './childEnv';
-import { INSTALL_FAILED, discoverChecks } from './discovery';
+import { INSTALL_FAILED, discoverChecks, partInstalls } from './discovery';
 import { CommandRunner } from './exec';
 import { Redactor } from './redact';
 
@@ -263,6 +263,27 @@ export class Verifier {
       summary: summarise(res.code === 0 ? res.stdout : res.stderr || res.stdout, this.redactor),
       ...(res.code === 0 ? {} : { output: failureOutput(res.stdout, res.stderr, this.redactor) }),
     };
+  }
+
+  /**
+   * Install a checkout's dependencies before the agent works in it: the
+   * root's, then each part's. The names of the parts whose install failed;
+   * their checks say so when they run.
+   */
+  async prepare(repositoryId: string, worktree: string, signal?: AbortSignal): Promise<string[]> {
+    if (this.options.install === false) return [];
+    const failed: string[] = [];
+    if (await this.installDependencies(repositoryId, worktree, signal)) failed.push('(root)');
+    for (const { part, command } of partInstalls(worktree)) {
+      const res = await this.runner.run(command, {
+        cwd: path.join(worktree, part),
+        env: this.env,
+        timeoutMs: 20 * 60_000,
+        ...(signal ? { signal } : {}),
+      });
+      if (res.code !== 0) failed.push(part);
+    }
+    return failed;
   }
 
   /** Every step for one repository, in order. */

@@ -178,8 +178,11 @@ describe('verification', () => {
     expect(web.outcome).toBe('no_changes');
     expect(web.tests).toHaveLength(1);
     expect(web.tests[0].command).toMatch(/^git rev-parse HEAD # [0-9a-f]{12}, the base commit$/);
-    // Its suite was never run.
-    expect(h.runner.calls.some((c) => new RegExp(IDS.repoWeb).test(c.cwd))).toBe(false);
+    // Its suite was never run (its dependencies are installed when the
+    // checkout is prepared, which is not a check).
+    expect(
+      h.runner.calls.some((c) => new RegExp(IDS.repoWeb).test(c.cwd) && /npm test/.test(c.command))
+    ).toBe(false);
   });
 
   it('does not run the checks of a repository with nothing installed when the build left it alone', async () => {
@@ -983,10 +986,12 @@ describe('a story whose checks fail', () => {
   it('sends a story back when its dependencies will not install, with why', async () => {
     const { checkpoint } = await start(standaloneStoryExecution());
     agentChanges(h, IDS.repoApi);
+    // Twice: once while the checkout is prepared (not the agent's to fix,
+    // and the checks will try again), once when the story's checks run.
     h.runner.when(
       /npm install/,
       { code: 1, stderr: 'ERESOLVE could not resolve peer dependency' },
-      1
+      2
     );
     expect(await h.engine.run(checkpoint, never)).toBe('ready_for_testing');
     // The second attempt was told what went wrong.

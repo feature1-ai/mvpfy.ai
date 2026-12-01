@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { discoverChecks } from './discovery';
+import { partInstalls, discoverChecks } from './discovery';
 import { ScriptedRunner } from './exec';
 import { plainRedactor } from './redact';
 import { Verifier } from './verify';
@@ -77,6 +77,23 @@ describe('finding checks nobody named', () => {
       /npm ci --no-audit --no-fund \|\| exit 125\) && npm test/
     );
     expect(byName['npm test in backend']).toContain('npm install --no-audit --no-fund');
+  });
+
+  it('checks any top-level folder that is a package, not only the usual names', () => {
+    // mcp-server beside backend and frontend was never checked.
+    files({
+      'backend/package.json': JSON.stringify({ scripts: { test: 'jest' } }),
+      'mcp-server/package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+      'mcp-server/package-lock.json': '{}',
+      'docs/readme.md': 'not a package',
+    });
+    expect(summary()).toEqual(['npm test in backend', 'npm test in mcp-server']);
+    expect(partInstalls(root)).toEqual([
+      { part: 'backend', command: 'npm install --no-audit --no-fund' },
+      { part: 'mcp-server', command: 'npm ci --no-audit --no-fund' },
+    ]);
+    files({ 'mcp-server/node_modules/.keep': '' });
+    expect(partInstalls(root).map((p) => p.part)).toEqual(['backend']);
   });
 
   it('still runs a lint that only reads', () => {

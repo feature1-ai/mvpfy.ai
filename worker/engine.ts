@@ -287,6 +287,15 @@ export class ExecutionEngine {
       }
       this.deps.store.save(checkpoint, this.now());
     }
+    // Dependencies first, so the agent's own test runs find them.
+    for (const [repositoryId, tree] of Object.entries(worktrees)) {
+      if (signal.aborted) break;
+      const failed = await this.deps.verifier.prepare(repositoryId, tree, signal);
+      if (failed.length > 0) {
+        const name = authorisedRepository(execution, repositoryId).name;
+        this.deps.log?.(`${name}: dependencies did not install in ${failed.join(', ')}`);
+      }
+    }
     const outstanding = execution.repositories.filter(
       (r) => !this.deps.store.repository(checkpoint, r.id).reported
     );

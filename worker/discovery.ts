@@ -132,7 +132,14 @@ function checksIn(
     // A package's own dependencies, when it keeps them apart from the root's.
     const install = label
       ? `([ -d node_modules ] || [ -d ../node_modules ] || [ -d ../../node_modules ] || ${
-          runner === 'npm' ? 'npm install --no-audit --no-fund' : `corepack ${runner} install`
+          runner === 'npm'
+            ? // From the lock when there is one: `npm install` rewrites a
+              // tracked package-lock.json after the agent's last commit, and
+              // the build then fails to publish as "left uncommitted".
+              at('package-lock.json')
+              ? 'npm ci --no-audit --no-fund'
+              : 'npm install --no-audit --no-fund'
+            : `corepack ${runner} install`
         }) && `
       : '';
     if (scripts.test && !/no test specified/.test(scripts.test) && !rewritesFiles(scripts.test)) {

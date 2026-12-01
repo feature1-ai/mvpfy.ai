@@ -61,6 +61,20 @@ describe('finding checks nobody named', () => {
     expect(summary()).toEqual(['npm test']);
   });
 
+  it('installs a part from its lock, so the install cannot rewrite it', () => {
+    // `npm install` rewrote a tracked frontend/package-lock.json after the
+    // agent's last commit, and the build failed to publish as "left uncommitted".
+    files({
+      'frontend/package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+      'frontend/package-lock.json': '{}',
+      'backend/package.json': JSON.stringify({ scripts: { test: 'jest' } }),
+    });
+    const byName = Object.fromEntries(discoverChecks(root).map((c) => [c.name, c.command]));
+    expect(byName['npm test in frontend']).toContain('npm ci --no-audit --no-fund');
+    expect(byName['npm test in frontend']).not.toContain('npm install');
+    expect(byName['npm test in backend']).toContain('npm install --no-audit --no-fund');
+  });
+
   it('still runs a lint that only reads', () => {
     files({
       'package.json': JSON.stringify({

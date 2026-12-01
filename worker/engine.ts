@@ -739,8 +739,13 @@ export class ExecutionEngine {
       // Anything left uncommitted at this point never reached the branch,
       // and pushing would open a pull request missing part of the work it
       // claims to be.
-      if (await this.deps.git.hasUncommittedChanges(tree)) {
-        row.error = 'Work was left uncommitted in this checkout and is not on the branch';
+      const leftBehind = await this.deps.git.changedPaths(tree);
+      if (leftBehind.length > 0) {
+        // Named, because the checkout is gone by the time anyone reads this
+        // and "something was left" sends them looking for what it was.
+        const shown = leftBehind.slice(0, 5).join(', ');
+        const more = leftBehind.length > 5 ? ` and ${leftBehind.length - 5} more` : '';
+        row.error = `Work was left uncommitted in this checkout and is not on the branch: ${shown}${more}`;
         this.deps.store.save(checkpoint, this.now());
         return `${repo.name}: ${row.error}.`;
       }

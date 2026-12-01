@@ -674,6 +674,10 @@ describe('a credential the agent left in the checkout', () => {
     expect(ending).toBe('failed');
     expect(h.git.pushes).toHaveLength(0);
     expect(h.transport.progressCalls.at(-1)?.body.message).toMatch(/left uncommitted/);
+    // Says what, since the checkout is removed before anyone can look.
+    const left = h.store.load(checkpoint.execution.tenant_id, checkpoint.execution.id)
+      ?.repositories[0].error;
+    expect(left).toMatch(/is not on the branch: \S+/);
   });
 });
 

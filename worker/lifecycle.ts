@@ -141,3 +141,23 @@ export function evidenceComment(runLabel: string, evidence: RepositoryEvidence[]
   lines.push('', 'It is ready for its reviewer; the review decides when it goes to testing.');
   return lines.join('\n');
 }
+
+/**
+ * A criterion's short name for a log line: its title when it has one, else
+ * the start of its text, on one line.
+ */
+export function criterionTitle(criterion: unknown): string {
+  if (typeof criterion === 'string') return oneLine(criterion);
+  if (!criterion || typeof criterion !== 'object') return '';
+  const c = criterion as Record<string, unknown>;
+  for (const key of ['title', 'description', 'text', 'acceptanceCriteria', 'criterion', 'name']) {
+    const value = c[key];
+    if (typeof value === 'string' && value.trim()) return oneLine(value);
+  }
+  return '';
+}
+
+function oneLine(value: string): string {
+  const flat = value.replace(/\s+/g, ' ').trim();
+  return flat.length > 140 ? `${flat.slice(0, 139)}…` : flat;
+}

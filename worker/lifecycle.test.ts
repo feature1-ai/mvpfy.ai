@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Feature1Lifecycle, evidenceComment, trackedCodes } from './lifecycle';
+import { Feature1Lifecycle, criterionTitle, evidenceComment, trackedCodes } from './lifecycle';
 import type { ToolResult } from './feature1Mcp';
 
 /** An MCP that records calls and answers from a script, failing where told. */
@@ -142,5 +142,18 @@ describe('the evidence comment', () => {
         },
       ])
     ).toMatch(/mvpfy-cloud: unchanged \(bbbbbbbbbbbb\)\./);
+  });
+});
+
+describe('a criterion on the build log', () => {
+  it('is its title when it has one, else the start of its text, on one line', () => {
+    expect(criterionTitle({ title: 'Display a genuine zero', description: 'Given…' })).toBe(
+      'Display a genuine zero'
+    );
+    expect(criterionTitle({ acceptanceCriteria: 'Given a\nstory,  when listed' })).toBe(
+      'Given a story, when listed'
+    );
+    expect(criterionTitle('x'.repeat(200))).toHaveLength(140);
+    expect(criterionTitle({})).toBe('');
   });
 });

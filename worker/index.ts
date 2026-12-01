@@ -65,7 +65,7 @@ import { RemoteRunner, sandboxClientFrom } from './remoteRunner';
 import { SandboxServer, sandboxServerConfigFrom } from './sandbox';
 import { ExecutionStore } from './store';
 import { Feature1ConnectionStore, readerFor, whoIs } from './feature1Connection';
-import { Feature1Lifecycle, RepositoryEvidence, trackedCodes } from './lifecycle';
+import { Feature1Lifecycle, RepositoryEvidence, criterionTitle, trackedCodes } from './lifecycle';
 import { Feature1Mcp, loadMcpAccess } from './feature1Mcp';
 import {
   githubWith,
@@ -387,6 +387,11 @@ export async function implement(reference: string): Promise<number> {
   );
   for (const story of feature.stories) {
     log(`  • ${story.code ? `${story.code} ` : ''}${story.title}`);
+    // Its criteria, so whoever watches the build sees what "done" means here.
+    for (const criterion of story.acceptanceCriteria) {
+      const title = criterionTitle(criterion);
+      if (title) log(`    ◦ ${title}`);
+    }
   }
   log(`in${chosen ? '' : ", from Feature1's project"}:\n${describeProject(target)}`);
 

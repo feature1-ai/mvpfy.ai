@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { checkEnv } from './childEnv';
-import { discoverChecks } from './discovery';
+import { INSTALL_FAILED, discoverChecks } from './discovery';
 import { CommandRunner } from './exec';
 import { Redactor } from './redact';
 
@@ -228,6 +228,19 @@ export class Verifier {
         durationMs: res.durationMs,
         summary: summarise(res.stdout || res.stderr, this.redactor),
         reason: `Took longer than ${(step.timeoutMs ?? DEFAULT_STEP_TIMEOUT) / 1000}s and was stopped`,
+      };
+    }
+    // A part whose dependencies would not install never ran its tests. That
+    // is the machine, not the code: a test failure here sent the agent to
+    // spend its repair attempts on a native module it could not build.
+    if (res.code === INSTALL_FAILED) {
+      return {
+        ...base,
+        outcome: 'unavailable',
+        exitCode: res.code,
+        durationMs: res.durationMs,
+        summary: summarise(res.stderr || res.stdout, this.redactor),
+        reason: 'Its dependencies would not install here, so its tests did not run',
       };
     }
     // 127 is the shell saying it could not find the command. Reporting that

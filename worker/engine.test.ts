@@ -935,6 +935,26 @@ describe('a story whose checks fail', () => {
     expect(h.agent.runs).toHaveLength(2);
   });
 
+  it('does not send the agent to fix a part whose dependencies would not install', async () => {
+    // bcrypt could not build in the sandbox: `npm ci` failed in backend on
+    // the base commit too, the check failed with nothing countable, and the
+    // agent spent its repair attempts tracing jest for a machine problem.
+    const { claimed, checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    h.runner.when(/npm test/, { code: 125, stderr: 'gyp ERR! not ok' });
+
+    await h.engine.run(checkpoint, never);
+
+    // Asked once for the story, never again to "fix" the install.
+    expect(h.agent.runs).toHaveLength(1);
+    expect(h.agent.runs.some((r) => /attempt 2 of/.test(r.prompt))).toBe(false);
+    // And says why, in words about the machine rather than the code.
+    expect(h.transport.progressCalls.at(-1)?.body.message).toMatch(
+      /dependencies would not install here/
+    );
+    expect(h.transport.stateOf(claimed.id)).toBe('failed');
+  });
+
   it('does not treat a repository with nothing to run as something to fix', async () => {
     const { checkpoint } = await start(standaloneStoryExecution());
     agentChanges(h, IDS.repoApi);

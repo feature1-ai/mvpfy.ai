@@ -140,7 +140,9 @@ function checksIn(
               ? 'npm ci --no-audit --no-fund'
               : 'npm install --no-audit --no-fund'
             : `corepack ${runner} install`
-        }) && `
+          // An install that fails is not a failing test: exit 125 says so
+          // (verify.ts), so the agent is not sent to "fix" the machine.
+        } || exit ${INSTALL_FAILED}) && `
       : '';
     if (scripts.test && !/no test specified/.test(scripts.test) && !rewritesFiles(scripts.test)) {
       found.push({
@@ -286,6 +288,9 @@ function checksIn(
   }
   return found;
 }
+
+/** A check's exit code when its part's dependencies would not install. */
+export const INSTALL_FAILED = 125;
 
 /** A script that writes to the files it checks: `eslint --fix`, `prettier --write`. */
 export function rewritesFiles(script: string): boolean {

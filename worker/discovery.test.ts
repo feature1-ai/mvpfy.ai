@@ -72,6 +72,10 @@ describe('finding checks nobody named', () => {
     const byName = Object.fromEntries(discoverChecks(root).map((c) => [c.name, c.command]));
     expect(byName['npm test in frontend']).toContain('npm ci --no-audit --no-fund');
     expect(byName['npm test in frontend']).not.toContain('npm install');
+    // A part's install that fails exits 125, which verify reads as "could not run".
+    expect(byName['npm test in frontend']).toMatch(
+      /npm ci --no-audit --no-fund \|\| exit 125\) && npm test/
+    );
     expect(byName['npm test in backend']).toContain('npm install --no-audit --no-fund');
   });
 

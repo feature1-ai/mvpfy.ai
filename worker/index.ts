@@ -65,6 +65,7 @@ import { RemoteRunner, sandboxClientFrom } from './remoteRunner';
 import { SandboxServer, sandboxServerConfigFrom } from './sandbox';
 import { ExecutionStore } from './store';
 import { Feature1ConnectionStore, readerFor, whoIs } from './feature1Connection';
+import { Feature1Lifecycle, RepositoryEvidence, trackedCodes } from './lifecycle';
 import { Feature1Mcp, loadMcpAccess } from './feature1Mcp';
 import {
   githubWith,
@@ -389,6 +390,29 @@ export async function implement(reference: string): Promise<number> {
   }
   log(`in${chosen ? '' : ", from Feature1's project"}:\n${describeProject(target)}`);
 
+  // The real stories move with the build (FEA-US-618): started now, before
+  // any change, which is also where Feature1 checks the design is ready.
+  const runLabel = `build ${execution.id.slice(0, 8)}`;
+  const tracked =
+    connection.via === 'mcp' ? trackedCodes(feature.stories.map((story) => story.code)) : [];
+  const lifecycle = tracked.length
+    ? new Feature1Lifecycle(new Feature1Mcp(connection.feature1BaseUrl, connection.token), log)
+    : null;
+  if (lifecycle) {
+    const started = await lifecycle.start(tracked);
+    if (!started.ok) {
+      log(started.reason);
+      await lifecycle.stopped(
+        tracked,
+        runLabel,
+        started.reason,
+        'Resolve what Feature1 says above (for a design, make it Ready on the story), then run it again.'
+      );
+      log('not finished: the run ended blocked');
+      return 1;
+    }
+  }
+
   // The lease fences one worker off from another that Feature1 has handed
   // the same work. Pulled work is handed to nobody else, so here a lease only
   // ever runs out by accident — a laptop asleep for longer than three
@@ -418,6 +442,30 @@ export async function implement(reference: string): Promise<number> {
   const pullRequests = Object.values(feature1.resultsOf(execution.id)).flatMap((r) => r.pr_urls);
   if (message) log(message);
   for (const url of pullRequests) log(`pull request: ${url}`);
+  if (lifecycle) {
+    if (pullRequests.length > 0) await lifecycle.attach(tracked, pullRequests);
+    if (state === 'ready_for_testing') {
+      const evidence: RepositoryEvidence[] = Object.entries(feature1.resultsOf(execution.id)).map(
+        ([repositoryId, result]) => ({
+          name: execution.repositories.find((r) => r.id === repositoryId)?.name ?? repositoryId,
+          headCommit: result.head_commit,
+          tests: result.tests.map((t) => t.command),
+          pullRequests: result.pr_urls,
+          outcome: result.outcome,
+        })
+      );
+      await lifecycle.finish(tracked, runLabel, evidence);
+    } else {
+      await lifecycle.stopped(
+        tracked,
+        runLabel,
+        message ?? `the run ended ${state ?? 'before it started'}`,
+        pullRequests.length > 0
+          ? 'The pull request above is open but the build did not finish; read the run log in mvpfy cloud, fix the cause and run it again.'
+          : 'Read the run log in mvpfy cloud, fix the cause and run it again.'
+      );
+    }
+  }
   if (state === 'ready_for_testing') {
     // What mvpfy-cloud starts a test link from: the branch this build pushed.
     fs.writeFileSync(
@@ -1253,7 +1301,9 @@ export async function doctor(): Promise<number> {
   const commands = new ShellSetupCommands();
   const redactor = new Redactor();
   const connection = new Feature1ConnectionStore(secretsDirFrom()).load();
-  const target = new ProjectStore(root).load();
+  const set = new ProjectStore(root).load();
+  // Builds, test links and chat fall back to what Feature1 named for the last build.
+  const target = set ?? new ProjectStore(root, FROM_FEATURE1_FILE).load();
   const sandbox = sandboxClientFrom(process.env);
   const engine = engineHostFrom(process.env);
   const agentName = config.agent === 'claude' ? 'Claude Code' : 'Codex';
@@ -1306,8 +1356,11 @@ export async function doctor(): Promise<number> {
     {
       name: 'Repositories',
       run: async () => {
-        if (!target) throw new Error('None set. Add one in Settings.');
-        return target.repositories.map((r) => `${r.name} from ${r.base_branch}`).join(', ');
+        if (!target) {
+          throw new Error('None yet. Add one in Settings, or build something from Feature1.');
+        }
+        const named = target.repositories.map((r) => `${r.name} from ${r.base_branch}`).join(', ');
+        return set ? named : `${named} (as Feature1 named them for the last build)`;
       },
     },
     {

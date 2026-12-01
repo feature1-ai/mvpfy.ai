@@ -42,6 +42,35 @@ describe('finding checks nobody named', () => {
     });
   });
 
+  it('never runs a script that rewrites the files it checks', () => {
+    // eslint --fix after the agent's last commit left the work "uncommitted"
+    // and the build could not publish.
+    files({
+      'package.json': JSON.stringify({
+        scripts: { test: 'vitest run', lint: 'eslint . --ext .vue,.js --fix' },
+      }),
+      'package-lock.json': '{}',
+    });
+    expect(summary()).toEqual(['npm test']);
+    files({
+      'package.json': JSON.stringify({
+        scripts: { test: 'vitest run', lint: 'prettier --write .' },
+      }),
+      'package-lock.json': '{}',
+    });
+    expect(summary()).toEqual(['npm test']);
+  });
+
+  it('still runs a lint that only reads', () => {
+    files({
+      'package.json': JSON.stringify({
+        scripts: { test: 'vitest run', lint: 'eslint . && prettier --check "src/**/*.ts"' },
+      }),
+      'package-lock.json': '{}',
+    });
+    expect(summary()).toEqual(['npm test', 'npm run lint (optional)']);
+  });
+
   it('runs a monorepo from its root when the root has a test script, and not again per package', () => {
     files({
       'package.json': JSON.stringify({ workspaces: ['apps/*'], scripts: { test: 'turbo test' } }),

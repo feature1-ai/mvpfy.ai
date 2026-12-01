@@ -348,9 +348,20 @@ export class ExecutionEngine {
     await this.stage(checkpoint, 'verifying', 'Running the checks');
     const verification: Record<string, VerificationResult[]> = {};
     for (const repositoryId of Object.keys(worktrees)) {
-      // Through the same cache the stories used, so a repository already
-      // checked at this commit is not run a second time just to be sure.
-      const rows = await checks.verify(repositoryId, worktrees, signal);
+      // A repository this run never changed is not this build's to answer
+      // for: its head is still the base commit, so whatever its checks say
+      // they said before the build started. Running them anyway made every
+      // build of a multi-repository project fail on the one it did not touch
+      // (red on its base, or with nothing installed to run). What is reported
+      // for it is the comparison that was actually made.
+      const base = this.deps.store.repository(checkpoint, repositoryId).baseCommit;
+      const tree = worktrees[repositoryId];
+      const rows =
+        base && tree && !(await this.changedSince(tree, base))
+          ? [unchangedCheck(repositoryId, base)]
+          : // Through the same cache the stories used, so a repository already
+            // checked at this commit is not run a second time just to be sure.
+            await checks.verify(repositoryId, worktrees, signal);
       verification[repositoryId] = rows;
       const row = this.deps.store.repository(checkpoint, repositoryId);
       row.checks = rows.map((r) => ({
@@ -914,3 +925,21 @@ export class ExecutionEngine {
 
 export { STAGES };
 export type { Execution };
+
+/**
+ * What a repository the run did not change is reported with: the check that
+ * was made (its head is the base commit), not its suite, which was not run.
+ */
+export function unchangedCheck(repositoryId: string, baseCommit: string): VerificationResult {
+  return {
+    stepId: 'unchanged',
+    kind: 'other',
+    name: 'unchanged by this run',
+    command: `git rev-parse HEAD # ${baseCommit.slice(0, 12)}, the base commit`,
+    repositoryId,
+    outcome: 'passed',
+    exitCode: 0,
+    durationMs: 0,
+    summary: 'Nothing in this run changed this repository, so its checks were not run',
+  };
+}

@@ -158,29 +158,36 @@ describe('verification', () => {
     expect(last?.message).toMatch(/no pull request was opened/);
   });
 
-  it('does not fail a story for a repository that story never touched', async () => {
+  it('does not fail the build for a repository it never changed', async () => {
     // A repository red before any of this started — a flake, a missing
-    // fixture, a suite that was already broken. Checking every repository
-    // after every story made US-01 answer for it: three repair attempts spent
-    // on work buildRepairPrompt also tells the agent is not its to fix, then
-    // an execution that stopped at the first story naming the wrong cause,
-    // with the later stories never built. It is still caught — in the verify
-    // stage, reported against the repository, which is where it belongs.
+    // fixture, a suite already broken, or nothing installed to run it. The
+    // build did not change it, so its checks say what they said at the base
+    // commit; failing the execution on them made every build of a
+    // multi-repository project fail on the repository it left alone. It is
+    // handed over as no_changes, with the comparison that was actually made.
     const { claimed, checkpoint } = await start(featureExecution());
     agentChanges(h, IDS.repoApi);
     h.runner.when(/npm test/, { code: 1, stderr: '3 failing' }, { cwd: new RegExp(IDS.repoWeb) });
 
     const ending = await h.engine.run(checkpoint, never);
 
-    expect(ending).toBe('failed');
-    const message = h.transport.progressCalls.at(-1)?.body.message ?? '';
-    expect(message).not.toMatch(/US-01/);
-    expect(message).not.toMatch(/still failing after/);
+    expect(ending).toBe('ready_for_testing');
     // And the agent was asked for the story once, not once per repair attempt.
     expect(h.agent.runs.filter((r) => /US-01/.test(r.prompt))).toHaveLength(1);
-    // The red repository is never handed over: the server takes only passing
-    // commands, which is why a failing suite has to fail the execution.
-    expect(h.transport.resultsOf(claimed.id)[IDS.repoWeb]).toBeUndefined();
+    const web = h.transport.resultsOf(claimed.id)[IDS.repoWeb];
+    expect(web.outcome).toBe('no_changes');
+    expect(web.tests).toHaveLength(1);
+    expect(web.tests[0].command).toMatch(/^git rev-parse HEAD # [0-9a-f]{12}, the base commit$/);
+    // Its suite was never run.
+    expect(h.runner.calls.some((c) => new RegExp(IDS.repoWeb).test(c.cwd))).toBe(false);
+  });
+
+  it('does not run the checks of a repository with nothing installed when the build left it alone', async () => {
+    const { claimed, checkpoint } = await start(featureExecution());
+    agentChanges(h, IDS.repoApi);
+    h.runner.when(/npm test/, { code: 127, stderr: 'not found' }, { cwd: new RegExp(IDS.repoWeb) });
+    expect(await h.engine.run(checkpoint, never)).toBe('ready_for_testing');
+    expect(h.transport.resultsOf(claimed.id)[IDS.repoWeb].outcome).toBe('no_changes');
   });
 
   it('fails the execution when nothing could be run', async () => {

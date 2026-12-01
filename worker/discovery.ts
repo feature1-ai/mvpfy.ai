@@ -135,7 +135,7 @@ function checksIn(
           runner === 'npm' ? 'npm install --no-audit --no-fund' : `corepack ${runner} install`
         }) && `
       : '';
-    if (scripts.test && !/no test specified/.test(scripts.test)) {
+    if (scripts.test && !/no test specified/.test(scripts.test) && !rewritesFiles(scripts.test)) {
       found.push({
         id: id('test'),
         kind: 'test',
@@ -158,7 +158,10 @@ function checksIn(
         command: `${cd}${fanOut}`,
       });
     }
-    if (scripts.lint) {
+    // A lint that fixes what it finds edits the checkout after the agent's
+    // last commit, and the work then fails to publish as "left uncommitted".
+    // A check reads the code; it does not change it.
+    if (scripts.lint && !rewritesFiles(scripts.lint)) {
       found.push({
         id: id('lint'),
         kind: 'lint',
@@ -275,6 +278,11 @@ function checksIn(
     return found;
   }
   return found;
+}
+
+/** A script that writes to the files it checks: `eslint --fix`, `prettier --write`. */
+export function rewritesFiles(script: string): boolean {
+  return /(^|\s)(--fix|--write|-w)(?=\s|=|$)/.test(script);
 }
 
 /** Where a monorepo keeps its parts, and the usual names of a part kept at the top. */

@@ -56,6 +56,8 @@ export type WorkerCommand =
   /** `prepare local`: the team's own local setup, kept running (see shared/setupPrompt.ts). */
   | { name: 'prepare'; local?: boolean }
   | { name: 'doctor' }
+  /** Whether the runner reaches the database the environment is connected to. */
+  | { name: 'data-check' }
   | { name: 'preview'; branch: string; preview: string; web?: string; expo?: string }
   | { name: 'preview-stop'; preview: string }
   | { name: 'review'; execution: string }
@@ -77,7 +79,11 @@ export function commandFrom(argv: string[]): WorkerCommand {
   const plain = rest.every((arg) => arg.trim() && (arg === '-' || !arg.startsWith('-')));
   if (name === undefined) return { name: 'run' };
   if (
-    (name === 'setup' || name === 'sandbox' || name === 'prepare' || name === 'doctor') &&
+    (name === 'setup' ||
+      name === 'sandbox' ||
+      name === 'prepare' ||
+      name === 'doctor' ||
+      name === 'data-check') &&
     rest.length === 0
   ) {
     return { name };

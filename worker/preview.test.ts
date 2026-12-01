@@ -312,6 +312,43 @@ describe('starting and stopping a test link', () => {
     expect(runner.calls.at(-1)?.command).toContain('up -d --remove-orphans --force-recreate');
   });
 
+  it('on the workspace’s own database: its override, migrations if allowed, no seed, no demo login', async () => {
+    const checkout = prepared();
+    write(checkout, {
+      '.mvpfy/mvpfy.yml': `${MANIFEST}\nmigrations:\n  - service: app\n    command: [npm, run, migrate]\n`,
+      '.mvpfy/docker-compose.data.yml': 'services: {}\n',
+    });
+    const runner = new ScriptedRunner()
+      .when(/up -d/, { code: 0 })
+      .when(/exec -T app/, { code: 0 })
+      .when(/docker ps -aq/, { code: 0 });
+    const fetchImpl = (async () => new Response('', { status: 200 })) as unknown as typeof fetch;
+    const deps = { runner, env: {}, engineHostname: 'e', fetchImpl, log: () => {} };
+    const record = await startPreview(checkout, meta, deps, undefined, {
+      connected: true,
+      migrations: true,
+    });
+    expect(record).toMatchObject({ demoLogin: null, data: 'connected' });
+    const commands = runner.calls.map((c) => c.command);
+    expect(commands[1]).toContain(' -f .mvpfy/docker-compose.data.yml --project-directory');
+    expect(commands.at(-1)).toContain("exec -T app sh -c 'npm run migrate'");
+    expect(commands.some((c) => c.includes('seed.mjs'))).toBe(false);
+
+    const before = runner.calls.length;
+    await switchPreview(
+      checkout,
+      meta,
+      deps,
+      undefined,
+      { recreate: false, rebuild: false },
+      {
+        connected: true,
+        migrations: false,
+      }
+    );
+    expect(runner.calls.slice(before).some((c) => c.command.includes('migrate'))).toBe(false);
+  });
+
   it('knows a recipe set up again from the one a link was started on', () => {
     const recipe = path.join(root, 'recipes', 'r1');
     write(recipe, { 'mvpfy.yml': MANIFEST, 'docker-compose.mvpfy.yml': 'services: {}\n' });

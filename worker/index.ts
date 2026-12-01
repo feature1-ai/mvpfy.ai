@@ -6,6 +6,16 @@ import { EngineHost, engineHostFrom, withEngine } from './engineHost';
 import { applyRecipe, keepRecipe, prepareCheckout } from './prepare';
 import { readGuidance } from './guidance';
 import { applyLinkSettings, readLinkSettings } from './linkSettings';
+import {
+  EnvironmentData,
+  EnvironmentDataError,
+  databaseUrl,
+  onThisMachine,
+  readDataPassword,
+  readEnvironmentData,
+  reachableHost,
+  writeDataOverride,
+} from './environmentData';
 import { DoctorCheck, doctorLines, fileCheck, recipeFile, runDoctor } from './doctor';
 import { agentStep } from './setup';
 import {
@@ -554,6 +564,13 @@ async function chatContext(name: string, conversation: string) {
   }
   const config = configWithoutRunner(process.env);
   const redactor = new Redactor().remember(...secretsIn(config));
+  // Connected to the workspace's database, its password may surface in what the agent reads.
+  try {
+    const data = readEnvironmentData(root);
+    if (data) rememberDataPassword(redactor, data);
+  } catch {
+    // Nothing to keep out of the logs.
+  }
   const runner = new ShellRunner(redactor);
   const layout = new Layout(root);
   const probe = new ShellSetupCommands();
@@ -996,6 +1013,22 @@ export async function preview(
     engineHostname: engine.hostname,
     log,
   };
+  // The workspace's own database, when it chose one over the sample data.
+  const data = readEnvironmentData(root);
+  const dataOptions = { connected: false, migrations: true };
+  if (data) {
+    const password = rememberDataPassword(redactor, data);
+    const address = onThisMachine(data.host)
+      ? await hostMachineAddress(untrusted, checkEnvironment, checkout)
+      : null;
+    writeDataOverride(checkout, data, password, address);
+    log(
+      `using the workspace's database ${data.user}@${data.host}:${data.port}/${data.database}` +
+        (data.migrations === 'skip' ? '; its migrations are not run' : '')
+    );
+    dataOptions.connected = true;
+    dataOptions.migrations = data.migrations === 'run';
+  }
   // No branch to push a chat change to when it shows the base branches.
   const meta = { name, branch: onBase ? '' : branch, commit };
   if (switching && checked.dependenciesChanged.length > 0) {
@@ -1005,15 +1038,147 @@ export async function preview(
   }
   const record: PreviewRecord = {
     ...(switching
-      ? await switchPreview(checkout, meta, startDeps, addresses, {
-          recreate: checked.dependenciesChanged.length > 0,
-          rebuild: false,
-        })
-      : await startPreview(checkout, meta, startDeps, addresses)),
+      ? await switchPreview(
+          checkout,
+          meta,
+          startDeps,
+          addresses,
+          { recreate: checked.dependenciesChanged.length > 0, rebuild: false },
+          dataOptions
+        )
+      : await startPreview(checkout, meta, startDeps, addresses, dataOptions)),
     recipe: digest,
   };
   fs.writeFileSync(recordFile, JSON.stringify(record, null, 2));
   process.stdout.write(`PREVIEW ${JSON.stringify(record)}\n`);
+  return 0;
+}
+
+/** The password for the workspace's database, kept out of every log in each form it is written. */
+function rememberDataPassword(redactor: Redactor, data: EnvironmentData): string {
+  const password = readDataPassword(secretsDirFrom());
+  redactor.remember(password, encodeURIComponent(password), databaseUrl(data, password));
+  return password;
+}
+
+/**
+ * The address of the machine the runner runs on, which Docker calls
+ * host.docker.internal: a database there is reached at it. Asked of the
+ * sandbox first, then of the tenant's engine itself.
+ */
+async function hostMachineAddress(
+  runner: CommandRunner,
+  env: NodeJS.ProcessEnv,
+  cwd: string
+): Promise<string> {
+  const asks = [
+    `node -e "require('dns').lookup('host.docker.internal',4,(e,a)=>{if(e)process.exit(1);console.log(a)})"`,
+    'docker run --rm --network host alpine:3 getent hosts host.docker.internal',
+  ];
+  for (const ask of asks) {
+    const result = await runner.run(ask, { cwd, env, timeoutMs: 120_000 });
+    const address = result.stdout.trim().split(/\s+/)[0] ?? '';
+    if (result.code === 0 && /^[0-9a-f.:]+$/i.test(address)) return address;
+  }
+  throw new EnvironmentDataError(
+    'A database on this machine cannot be reached from the runner here. Give the address the runner reaches it at instead.'
+  );
+}
+
+/**
+ * `data-check`: whether the runner reaches the workspace's database with
+ * what it was given. Connects from inside the tenant's engine, where the
+ * product's containers run, and says what it found as CHECK lines.
+ */
+export async function dataCheck(): Promise<number> {
+  const root = workerRootFrom();
+  const say = (name: string, ok: boolean, detail: string) =>
+    process.stdout.write(`CHECK ${JSON.stringify({ name, ok, detail })}\n`);
+  let data: EnvironmentData | null;
+  try {
+    data = readEnvironmentData(root);
+  } catch (error) {
+    say('Connection details', false, (error as Error).message);
+    return 1;
+  }
+  if (!data) {
+    say('Database', true, 'The environment uses its own database, with sample data.');
+    return 0;
+  }
+  const redactor = new Redactor();
+  let password: string;
+  try {
+    password = rememberDataPassword(redactor, data);
+  } catch (error) {
+    say('Password', false, (error as Error).message);
+    return 1;
+  }
+  const { untrusted, checkEnvironment, engine } = await untrustedSide(
+    new ShellRunner(redactor),
+    redactor
+  );
+  if (!engine) {
+    say('Docker engine', false, 'This runner has no Docker engine to connect from.');
+    return 1;
+  }
+  const cwd = path.join(root, 'cache');
+  fs.mkdirSync(cwd, { recursive: true });
+  let address: string | null = null;
+  if (onThisMachine(data.host)) {
+    try {
+      address = await hostMachineAddress(untrusted, checkEnvironment, cwd);
+      say('This machine', true, `Reached at ${address}, as host.docker.internal.`);
+    } catch (error) {
+      say('This machine', false, (error as Error).message);
+      return 1;
+    }
+  }
+  const conninfo = [
+    `host=${reachableHost(data)}`,
+    `port=${data.port}`,
+    `user=${data.user}`,
+    `dbname=${data.database}`,
+    'connect_timeout=10',
+    data.ssl ? 'sslmode=require' : 'sslmode=prefer',
+  ].join(' ');
+  const sql =
+    "select current_database(), current_user, current_setting('server_version'), " +
+    "(select count(*) from information_schema.tables where table_schema not in ('pg_catalog','information_schema')), " +
+    '(select rolsuper from pg_roles where rolname = current_user)';
+  const result = await untrusted.run(
+    [
+      'docker run --rm',
+      address ? `--add-host host.docker.internal:${address}` : '',
+      '-e PGPASSWORD postgres:16-alpine psql',
+      posixQuote(conninfo),
+      "-tA -F '|' -c",
+      posixQuote(sql),
+    ]
+      .filter(Boolean)
+      .join(' '),
+    { cwd, env: { ...checkEnvironment, PGPASSWORD: password }, timeoutMs: 5 * 60_000 }
+  );
+  if (result.code !== 0) {
+    const said = (result.stderr || result.stdout).trim().split('\n').slice(-3).join(' ');
+    say('Connection', false, said || 'psql could not connect, and said nothing.');
+    return 1;
+  }
+  const [db, user, version, tables, superuser] = result.stdout.trim().split('|');
+  say('Connection', true, `Signed in to ${db} as ${user}, PostgreSQL ${version}.`);
+  say(
+    'Data',
+    true,
+    Number(tables) > 0
+      ? `${tables} tables. The sample data will not be loaded into it.`
+      : 'It is empty. The product creates its tables when it starts.'
+  );
+  say(
+    'Rights',
+    superuser !== 't',
+    superuser === 't'
+      ? `${user} is a superuser. A user that cannot drop the database is safer.`
+      : `${user} is not a superuser.`
+  );
   return 0;
 }
 
@@ -1230,6 +1395,7 @@ if (require.main === module) {
       );
     }
     if (command.name === 'preview-stop') process.exit(await previewStop(command.preview));
+    if (command.name === 'data-check') process.exit(await dataCheck());
     if (command.name === 'comment') {
       process.exit(await comment(command.pullRequest, command.preview, command.link));
     }

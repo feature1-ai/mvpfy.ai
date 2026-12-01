@@ -2,6 +2,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { manifestPorts } from '../shared/manifest';
+import { DATA_OVERRIDE, migrationsOf } from './environmentData';
 import { CommandRunner } from './exec';
 import { RECIPE_DIR } from './prepare';
 
@@ -40,6 +41,8 @@ export interface PreviewRecord {
   startedAt: string;
   /** The recipe it was started from (recipeDigest): set up again, it starts afresh. */
   recipe?: string;
+  /** Connected to the workspace's own database, rather than the recipe's sample data. */
+  data?: 'connected';
 }
 
 /**
@@ -71,9 +74,53 @@ export const COMPOSE = `docker compose -f ${RECIPE_DIR}/docker-compose.mvpfy.yml
 export const LINK_OVERRIDE = `${RECIPE_DIR}/docker-compose.link.yml`;
 
 function composeFor(checkout: string): string {
-  return fs.existsSync(path.join(checkout, LINK_OVERRIDE))
-    ? COMPOSE.replace(' --project-directory', ` -f ${LINK_OVERRIDE} --project-directory`)
-    : COMPOSE;
+  const overrides = [LINK_OVERRIDE, DATA_OVERRIDE]
+    .filter((file) => fs.existsSync(path.join(checkout, file)))
+    .map((file) => ` -f ${file}`)
+    .join('');
+  return COMPOSE.replace(' --project-directory', `${overrides} --project-directory`);
+}
+
+/**
+ * Where the environment's data comes from (environmentData.ts). Connected to
+ * a workspace's own database, the sample data is never loaded and there is
+ * no demo login; its migrations run only when the workspace allows it.
+ */
+export interface DataOptions {
+  connected: boolean;
+  migrations: boolean;
+}
+
+const SAMPLE_DATA: DataOptions = { connected: false, migrations: true };
+
+/** Runs the recipe's migrations in the running product. A failure is said, not thrown. */
+async function migrate(
+  deps: StartDeps,
+  checkout: string,
+  name: string,
+  manifest: string,
+  data: DataOptions
+): Promise<void> {
+  const steps = migrationsOf(manifest);
+  if (!steps.length) return;
+  if (!data.migrations) {
+    deps.log("migrations not run: this workspace's database is left as it is (Settings)");
+    return;
+  }
+  for (const step of steps) {
+    deps.log(`running migrations in ${step.service}: ${step.command}`);
+    const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+    const result = await deps.runner.run(
+      `${composeFor(checkout)} exec -T ${step.service} sh -c ${quote(step.command)}`,
+      { cwd: checkout, env: { ...deps.env, COMPOSE_PROJECT_NAME: name }, timeoutMs: 15 * 60_000 }
+    );
+    if (result.code !== 0) {
+      const said = (result.stderr || result.stdout).trim().split('\n').slice(-5).join('\n');
+      deps.log(`the migrations did not finish; the product may not work as it should:\n${said}`);
+      return;
+    }
+  }
+  deps.log('migrations are up to date');
 }
 
 export function recipeManifest(checkout: string): string {
@@ -270,7 +317,8 @@ export async function startPreview(
   checkout: string,
   meta: { name: string; branch: string; commit: string },
   deps: StartDeps,
-  addresses?: LinkAddresses
+  addresses?: LinkAddresses,
+  data: DataOptions = SAMPLE_DATA
 ): Promise<PreviewRecord> {
   if (!PREVIEW_NAME.test(meta.name)) throw new PreviewError(`Not a preview name: ${meta.name}`);
   if (addresses) deps = { ...deps, linkUrl: addresses.web };
@@ -299,7 +347,8 @@ export async function startPreview(
     );
   }
 
-  const seed = seedCommandOf(manifest);
+  await migrate(deps, checkout, meta.name, manifest, data);
+  const seed = data.connected ? null : seedCommandOf(manifest);
   if (seed) {
     deps.log('adding the sample data');
     const seeded = await deps.runner.run(seed, {
@@ -315,8 +364,9 @@ export async function startPreview(
     ...meta,
     port: entry.port,
     path: entry.path,
-    demoLogin: demoLoginOf(manifest),
+    demoLogin: data.connected ? null : demoLoginOf(manifest),
     ...(mobile ? { mobile } : {}),
+    ...(data.connected ? { data: 'connected' as const } : {}),
     startedAt: new Date().toISOString(),
   };
 }
@@ -432,7 +482,8 @@ export async function switchPreview(
   meta: { name: string; branch: string; commit: string },
   deps: StartDeps,
   addresses: LinkAddresses | undefined,
-  options: { recreate: boolean; rebuild: boolean }
+  options: { recreate: boolean; rebuild: boolean },
+  data: DataOptions = SAMPLE_DATA
 ): Promise<PreviewRecord> {
   if (!PREVIEW_NAME.test(meta.name)) throw new PreviewError(`Not a preview name: ${meta.name}`);
   if (addresses) deps = { ...deps, linkUrl: addresses.web };
@@ -458,12 +509,14 @@ export async function switchPreview(
       `The product did not answer on port ${entry.port} after switching to ${meta.branch}.`
     );
   }
+  await migrate(deps, checkout, meta.name, manifest, data);
   return {
     ...meta,
     port: entry.port,
     path: entry.path,
-    demoLogin: demoLoginOf(manifest),
+    demoLogin: data.connected ? null : demoLoginOf(manifest),
     ...(mobile ? { mobile } : {}),
+    ...(data.connected ? { data: 'connected' as const } : {}),
     startedAt: new Date().toISOString(),
   };
 }

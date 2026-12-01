@@ -1,0 +1,146 @@
+import { describe, expect, it } from 'vitest';
+import { Feature1Lifecycle, evidenceComment, trackedCodes } from './lifecycle';
+import type { ToolResult } from './feature1Mcp';
+
+/** An MCP that records calls and answers from a script, failing where told. */
+function fakeMcp(fails: Record<string, string> = {}) {
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  return {
+    calls,
+    async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+      calls.push({ name, args });
+      const key = `${name}:${String(args.session_id ?? '')}`;
+      if (fails[key] ?? fails[name]) throw new Error(fails[key] ?? fails[name]);
+      if (name === 'get_story_change_context')
+        return { text: '', structured: { revision: 'rev-1' } };
+      return { text: 'ok', structured: null };
+    },
+  };
+}
+
+const names = (mcp: ReturnType<typeof fakeMcp>) => mcp.calls.map((c) => c.name);
+
+describe('which work items Feature1 tracks criterion by criterion', () => {
+  it('keeps stories and bugs, once each, and leaves tasks and features out', () => {
+    expect(
+      trackedCodes(['FEA-US-597', 'FEA-BUG-9', 'FEA-T-3', 'FEA-F-205', null, 'FEA-US-597'])
+    ).toEqual(['FEA-US-597', 'FEA-BUG-9']);
+  });
+});
+
+describe('starting a build', () => {
+  it('starts every criterion of every story before anything is built', async () => {
+    const mcp = fakeMcp();
+    const out = await new Feature1Lifecycle(mcp).start(['FEA-US-1', 'FEA-US-2']);
+    expect(out).toEqual({ ok: true });
+    expect(mcp.calls).toEqual([
+      { name: 'mark_all_acs_in_progress', args: { session_id: 'FEA-US-1' } },
+      { name: 'mark_all_acs_in_progress', args: { session_id: 'FEA-US-2' } },
+    ]);
+  });
+
+  it('stops with Feature1’s own reason when it refuses, e.g. a design that is not ready', async () => {
+    const mcp = fakeMcp({
+      'mark_all_acs_in_progress:FEA-US-2':
+        'Bulk AC lifecycle update failed: This story needs a design before work starts.',
+    });
+    const out = await new Feature1Lifecycle(mcp).start(['FEA-US-1', 'FEA-US-2', 'FEA-US-3']);
+    expect(out).toEqual({
+      ok: false,
+      reason:
+        'FEA-US-2 could not be started in Feature1: This story needs a design before work starts.',
+    });
+    // The third is not started once the build is not going ahead.
+    expect(mcp.calls.map((c) => c.args.session_id)).toEqual(['FEA-US-1', 'FEA-US-2']);
+  });
+});
+
+describe('handing a build over', () => {
+  it('attaches every pull request to every story', async () => {
+    const mcp = fakeMcp();
+    await new Feature1Lifecycle(mcp).attach(
+      ['FEA-US-1'],
+      ['https://github.com/o/a/pull/1', 'https://github.com/o/b/pull/2']
+    );
+    expect(mcp.calls).toEqual([
+      {
+        name: 'attach_pr',
+        args: { session_id: 'FEA-US-1', pr_url: 'https://github.com/o/a/pull/1' },
+      },
+      {
+        name: 'attach_pr',
+        args: { session_id: 'FEA-US-1', pr_url: 'https://github.com/o/b/pull/2' },
+      },
+    ]);
+  });
+
+  it('marks the criteria done with the verified commit as evidence, and never marks it ready for testing', async () => {
+    const mcp = fakeMcp();
+    await new Feature1Lifecycle(mcp).finish(['FEA-US-1'], 'build 1234abcd', [
+      {
+        name: 'mvpfy-aiagent',
+        headCommit: 'a'.repeat(40),
+        tests: ['npm test in frontend'],
+        pullRequests: ['https://github.com/o/a/pull/1'],
+        outcome: 'pr_created',
+      },
+    ]);
+    expect(names(mcp)).toEqual([
+      'mark_all_acs_implementation_done',
+      'get_story_change_context',
+      'add_user_story_comment',
+    ]);
+    expect(names(mcp)).not.toContain('mark_ready_for_testing');
+    const comment = mcp.calls.at(-1)?.args;
+    expect(comment?.expected_revision).toBe('rev-1');
+    expect(String(comment?.reason)).toMatch(
+      /mvpfy-aiagent at aaaaaaaaaaaa:\n- passed: npm test in frontend/
+    );
+    expect(String(comment?.reason)).toMatch(/ready for its reviewer/);
+  });
+
+  it('says what stopped a build and what to do next', async () => {
+    const mcp = fakeMcp();
+    await new Feature1Lifecycle(mcp).stopped(
+      ['FEA-US-1'],
+      'build 1234abcd',
+      'a check failed',
+      'fix it and run it again'
+    );
+    expect(mcp.calls.at(-1)).toEqual({
+      name: 'add_user_story_comment',
+      args: {
+        session_id: 'FEA-US-1',
+        expected_revision: 'rev-1',
+        reason:
+          'mvpfy runner · build 1234abcd stopped.\n\nWhy: a check failed\n\nNext: fix it and run it again',
+      },
+    });
+  });
+
+  it('does not let a failed write stop the rest of the hand-over', async () => {
+    const mcp = fakeMcp({ mark_all_acs_implementation_done: 'Feature1 could not be reached' });
+    const lines: string[] = [];
+    await new Feature1Lifecycle(mcp, (l) => lines.push(l)).finish(['FEA-US-1'], 'b', []);
+    expect(names(mcp)).toContain('add_user_story_comment');
+    expect(lines.join('\n')).toMatch(
+      /could not mark the criteria done: Feature1 could not be reached/
+    );
+  });
+});
+
+describe('the evidence comment', () => {
+  it('names an unchanged repository as unchanged', () => {
+    expect(
+      evidenceComment('build x', [
+        {
+          name: 'mvpfy-cloud',
+          headCommit: 'b'.repeat(40),
+          tests: ['git rev-parse HEAD'],
+          pullRequests: [],
+          outcome: 'no_changes',
+        },
+      ])
+    ).toMatch(/mvpfy-cloud: unchanged \(bbbbbbbbbbbb\)\./);
+  });
+});

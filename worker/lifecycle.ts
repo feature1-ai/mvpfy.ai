@@ -1,0 +1,143 @@
+import type { ToolResult } from './feature1Mcp';
+import { workKindOf } from './feature1Reader';
+
+/**
+ * What a pulled build tells Feature1 about the stories it builds
+ * (FEA-US-618).
+ *
+ * A pulled build runs against an in-memory Feature1 (index.ts), so without
+ * this the real story never moved: it read "not started" for the whole build,
+ * no pull request was attached to it, and a build that stopped said nothing
+ * where the PM looks. These are the same MCP calls a developer makes, through
+ * the connection the pull used.
+ *
+ * Deliberately not here: marking a story Ready for testing. Feature1 moves a
+ * story to In review once its criteria are done, a pull request is attached
+ * and a reviewer is set; the reviewer's approval is what sends it to testing.
+ * A runner that marked it ready itself would skip the review.
+ */
+export interface LifecycleMcp {
+  call(name: string, args: Record<string, unknown>): Promise<ToolResult>;
+}
+
+export type StartOutcome = { ok: true } | { ok: false; reason: string };
+
+/** What was verified for a repository, for the evidence comment. */
+export interface RepositoryEvidence {
+  name: string;
+  headCommit: string;
+  tests: string[];
+  pullRequests: string[];
+  outcome: 'pr_created' | 'no_changes';
+}
+
+/** Stories and bugs: the work items whose criteria Feature1 tracks one by one. */
+export function trackedCodes(codes: Array<string | null | undefined>): string[] {
+  const out: string[] = [];
+  for (const code of codes) {
+    if (!code) continue;
+    const kind = workKindOf(code);
+    if ((kind === 'story' || kind === 'bug') && !out.includes(code)) out.push(code);
+  }
+  return out;
+}
+
+export class Feature1Lifecycle {
+  constructor(
+    private readonly mcp: LifecycleMcp,
+    private readonly log: (line: string) => void = () => {}
+  ) {}
+
+  /**
+   * Start every criterion of every story, before any change is made.
+   *
+   * Feature1 checks design readiness here, as it does for a person: a refusal
+   * (or any failure to start) stops the build before the agent touches the
+   * code, with Feature1's own words as the reason.
+   */
+  async start(codes: string[]): Promise<StartOutcome> {
+    for (const code of codes) {
+      try {
+        await this.mcp.call('mark_all_acs_in_progress', { session_id: code });
+        this.log(`${code}: criteria marked in progress in Feature1`);
+      } catch (error) {
+        const why = (error as Error).message.replace(/^Bulk AC lifecycle update failed:\s*/i, '');
+        return { ok: false, reason: `${code} could not be started in Feature1: ${why}` };
+      }
+    }
+    return { ok: true };
+  }
+
+  /** Attach each pull request to each story, as soon as it exists. */
+  async attach(codes: string[], pullRequests: string[]): Promise<void> {
+    for (const code of codes) {
+      for (const url of pullRequests) {
+        try {
+          await this.mcp.call('attach_pr', { session_id: code, pr_url: url });
+          this.log(`${code}: attached ${url}`);
+        } catch (error) {
+          this.log(`${code}: could not attach ${url}: ${(error as Error).message}`);
+        }
+      }
+    }
+  }
+
+  /**
+   * A finished build: criteria done, with what was verified and at which
+   * commit as the evidence on the story.
+   */
+  async finish(codes: string[], runLabel: string, evidence: RepositoryEvidence[]): Promise<void> {
+    const body = evidenceComment(runLabel, evidence);
+    for (const code of codes) {
+      try {
+        await this.mcp.call('mark_all_acs_implementation_done', { session_id: code });
+        this.log(`${code}: criteria marked done in Feature1`);
+      } catch (error) {
+        this.log(`${code}: could not mark the criteria done: ${(error as Error).message}`);
+      }
+      await this.comment(code, body);
+    }
+  }
+
+  /** A build that stopped: what stopped it, and what lets it go on. */
+  async stopped(codes: string[], runLabel: string, cause: string, next: string): Promise<void> {
+    const body = `mvpfy runner · ${runLabel} stopped.\n\nWhy: ${cause}\n\nNext: ${next}`;
+    for (const code of codes) await this.comment(code, body);
+  }
+
+  /** A comment on a story or bug, against its current revision. */
+  private async comment(code: string, body: string): Promise<void> {
+    try {
+      const context = await this.mcp.call('get_story_change_context', { session_id: code });
+      const revision = context.structured?.revision;
+      if (typeof revision !== 'string' || !revision) {
+        this.log(`${code}: no revision to comment against`);
+        return;
+      }
+      await this.mcp.call('add_user_story_comment', {
+        session_id: code,
+        expected_revision: revision,
+        reason: body.slice(0, 5_000),
+      });
+    } catch (error) {
+      this.log(`${code}: could not comment: ${(error as Error).message}`);
+    }
+  }
+}
+
+/** The evidence comment: per repository, the commit verified and what ran. */
+export function evidenceComment(runLabel: string, evidence: RepositoryEvidence[]): string {
+  const lines = [`mvpfy runner · ${runLabel} built and checked this.`];
+  for (const repo of evidence) {
+    lines.push('');
+    if (repo.outcome === 'no_changes') {
+      lines.push(`${repo.name}: unchanged (${repo.headCommit.slice(0, 12)}).`);
+      continue;
+    }
+    lines.push(`${repo.name} at ${repo.headCommit.slice(0, 12)}:`);
+    for (const test of repo.tests) lines.push(`- passed: ${test}`);
+    for (const url of repo.pullRequests) lines.push(`- pull request: ${url}`);
+  }
+  lines.push('', 'It is ready for its reviewer; the review decides when it goes to testing.');
+  return lines.join('\n');
+}

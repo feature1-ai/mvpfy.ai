@@ -1339,7 +1339,7 @@ export async function productMapCommand(): Promise<number> {
         `port=${data.port}`,
         `user=${data.user}`,
         `dbname=${data.database}`,
-        'connect_timeout=10',
+        'connect_timeout=20',
         data.ssl ? 'sslmode=require' : 'sslmode=prefer',
       ].join(' ');
       const query = async (sql: string) => {
@@ -1354,13 +1354,34 @@ export async function productMapCommand(): Promise<number> {
           ]
             .filter(Boolean)
             .join(' '),
-          { cwd, env: { ...checkEnvironment, PGPASSWORD: password }, timeoutMs: 5 * 60_000 }
+          {
+            cwd,
+            env: { ...checkEnvironment, PGPASSWORD: password },
+            timeoutMs: 5 * 60_000,
+            // Every column of every table: more than a command's output usually keeps.
+            maxOutputBytes: 32 * 1024 * 1024,
+          }
         );
         if (result.code !== 0)
           throw new Error((result.stderr || result.stdout).trim().split('\n').slice(-1)[0]);
         return result.stdout;
       };
-      const live = databaseTables(await query(DATABASE_COLUMNS_SQL), await query(DATABASE_FKS_SQL));
+      // Docker's way to this machine stalls now and then: a connection that times out is tried again.
+      const tried = async (sql: string) => {
+        for (let attempt = 1; ; attempt += 1) {
+          try {
+            return await query(sql);
+          } catch (error) {
+            if (
+              attempt >= 3 ||
+              !/timeout|could not connect|connection refused/i.test((error as Error).message)
+            )
+              throw error;
+            log(`the database did not answer (try ${attempt} of 3): ${(error as Error).message}`);
+          }
+        }
+      };
+      const live = databaseTables(await tried(DATABASE_COLUMNS_SQL), await tried(DATABASE_FKS_SQL));
       const merged = mergeTables([{ tables, relations }, live]);
       tables = merged.tables;
       relations = merged.relations;

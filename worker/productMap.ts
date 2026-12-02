@@ -94,6 +94,11 @@ export interface ProductMap {
   classRelations: ClassRelation[];
   /** Which files each file imports, among the product's own. */
   imports: Record<string, string[]>;
+  /** When the classes were read again on their own, after the rest of the map. */
+  classesFrom?: {
+    builtAt: string;
+    repositories: Array<{ name: string; branch: string; commit: string }>;
+  };
   folders: Array<{ path: string; lines: number }>;
   files: CodeFile[];
   semgrep: { ran: boolean; reason?: string; findings: Finding[] };

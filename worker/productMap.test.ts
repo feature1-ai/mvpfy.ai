@@ -200,3 +200,15 @@ describe('the product map', () => {
     ]);
   });
 });
+
+describe('the map command', () => {
+  it('maps everything, or the classes alone', async () => {
+    const { commandFrom } = await import('./config');
+    expect(commandFrom(['node', 'worker', 'map'])).toEqual({ name: 'map' });
+    expect(commandFrom(['node', 'worker', 'map', 'classes'])).toEqual({
+      name: 'map',
+      part: 'classes',
+    });
+    expect(() => commandFrom(['node', 'worker', 'map', 'tables'])).toThrow();
+  });
+});

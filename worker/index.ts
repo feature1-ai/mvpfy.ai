@@ -1264,7 +1264,7 @@ export async function dataCheck(): Promise<number> {
  * workspace connects one, its database. Written to the work volume as
  * product-map.json, with a MAP line saying what was found.
  */
-export async function productMapCommand(): Promise<number> {
+export async function productMapCommand(part: 'all' | 'classes' = 'all'): Promise<number> {
   ensureSignInFolders();
   const { repos, tenantId, root } = projectContext();
   const redactor = new Redactor().remember(...secretsIn(configWithoutRunner(process.env)));
@@ -1315,6 +1315,42 @@ export async function productMapCommand(): Promise<number> {
   log(
     `schema: ${structure.tables.length} tables, ${structure.relations.length} foreign keys, ${structure.joins.length} joins only in the code, ${structure.routes.length} routes`
   );
+
+  // Only the code's structure: the classes, their relations and imports, into the map as it is.
+  // Seconds, where the database, history and Semgrep take minutes.
+  const existing = part === 'classes' ? readMap(root) : null;
+  if (part === 'classes') {
+    if (!existing) throw new Error('The product has not been mapped yet. Map it first.');
+    const next: ProductMap = {
+      ...existing,
+      classes: structure.classes,
+      classRelations: structure.classRelations,
+      imports: structure.imports,
+      classesFrom: {
+        builtAt: new Date().toISOString(),
+        repositories: Object.entries(checked.commits).map(([name, at]) => ({ name, ...at })),
+      },
+    };
+    const temporary = path.join(root, `${MAP_FILE}.${process.pid}.tmp`);
+    fs.writeFileSync(temporary, `${JSON.stringify(next)}\n`);
+    fs.renameSync(temporary, path.join(root, MAP_FILE));
+    log(
+      `classes: ${structure.classes.length}, ${structure.classRelations.length} creates/uses, ${Object.keys(structure.imports).length} files importing others`
+    );
+    process.stdout.write(
+      `MAP ${JSON.stringify({
+        tables: existing.tables.length,
+        relations: existing.relations.length,
+        joins: existing.joins.length,
+        routes: existing.routes.length,
+        files: existing.files.length,
+        findings: existing.semgrep.findings.length,
+        semgrep: existing.semgrep.ran,
+        classes: structure.classes.length,
+      })}\n`
+    );
+    return 0;
+  }
 
   // The live database, when the workspace connects one: the truth about what exists.
   let tables = structure.tables;
@@ -1780,7 +1816,7 @@ if (require.main === module) {
     }
     if (command.name === 'preview-stop') process.exit(await previewStop(command.preview));
     if (command.name === 'data-check') process.exit(await dataCheck());
-    if (command.name === 'map') process.exit(await productMapCommand());
+    if (command.name === 'map') process.exit(await productMapCommand(command.part ?? 'all'));
     if (command.name === 'ask') process.exit(await askCommand(command.id));
     if (command.name === 'comment') {
       process.exit(await comment(command.pullRequest, command.preview, command.link));

@@ -59,7 +59,7 @@ export type WorkerCommand =
   /** Whether the runner reaches the database the environment is connected to. */
   | { name: 'data-check' }
   /** A map of the product, from its code and database, for Design and architecture. */
-  | { name: 'map' }
+  | { name: 'map'; part?: 'classes' }
   /** Answer a question about how the product works, from the map's checkout. */
   | { name: 'ask'; id: string }
   | { name: 'preview'; branch: string; preview: string; web?: string; expo?: string }
@@ -106,6 +106,8 @@ export function commandFrom(argv: string[]): WorkerCommand {
     return { name, branch, preview, web, expo };
   }
   if (name === 'review' && plain && rest.length === 1) return { name, execution: rest[0] ?? '' };
+  if (name === 'map' && rest.length === 1 && rest[0] === 'classes')
+    return { name, part: 'classes' };
   if (name === 'ask' && plain && rest.length === 1 && /^r[0-9a-z]{12}$/.test(rest[0] ?? '')) {
     return { name, id: rest[0] ?? '' };
   }

@@ -1405,8 +1405,9 @@ export async function productMapCommand(): Promise<number> {
     const findings: ProductMap['semgrep']['findings'] = [];
     let reason: string | undefined;
     for (const c of checkouts) {
+      // Each checkout is a worktree whose .git points into a clone Semgrep cannot see: no git.
       const scan = await untrusted.run(
-        `docker run --rm -v ${posixQuote(`${c.dir}:/src:ro`)} semgrep/semgrep:latest semgrep scan --config p/default --json --metrics=off --quiet --timeout 20 /src`,
+        `docker run --rm -v ${posixQuote(`${c.dir}:/src:ro`)} semgrep/semgrep:latest semgrep scan --config p/default --json --metrics=off --quiet --timeout 20 --no-git-ignore --exclude node_modules --exclude dist --exclude build --exclude vendor --exclude .next /src`,
         { cwd: c.dir, env: checkEnvironment, timeoutMs: 20 * 60_000 }
       );
       try {
@@ -1417,7 +1418,15 @@ export async function productMapCommand(): Promise<number> {
           });
         }
       } catch {
-        reason = (scan.stderr || 'Semgrep said nothing').trim().split('\n').slice(-1)[0];
+        // Semgrep ends every complaint with "Try running the command yourself": say what it was.
+        const said = (scan.stderr || '')
+          .split('\n')
+          .map((l) => l.trim())
+          .filter((l) => l && !/^(-+|Try running the command yourself.*)$/.test(l));
+        reason =
+          said.find((l) => /error|fatal|failed|denied|not found/i.test(l)) ??
+          said[0] ??
+          'Semgrep said nothing';
       }
     }
     semgrep = reason ? { ran: false, reason, findings } : { ran: true, findings };

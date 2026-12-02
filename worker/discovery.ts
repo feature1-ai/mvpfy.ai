@@ -137,8 +137,8 @@ function checksIn(
               // tracked package-lock.json after the agent's last commit, and
               // the build then fails to publish as "left uncommitted".
               at('package-lock.json')
-              ? 'npm ci --no-audit --no-fund'
-              : 'npm install --no-audit --no-fund'
+              ? 'npm ci --include=dev --no-audit --no-fund'
+              : 'npm install --include=dev --no-audit --no-fund'
             : `corepack ${runner} install`
           // An install that fails is not a failing test: exit 125 says so
           // (verify.ts), so the agent is not sent to "fix" the machine.
@@ -289,6 +289,12 @@ function checksIn(
   return found;
 }
 
+/*
+ * Installs include devDependencies whatever NODE_ENV says: the image runs
+ * with NODE_ENV=production, which made `npm ci` leave out jest, and every
+ * backend check came back "not found".
+ */
+
 /** A check's exit code when its part's dependencies would not install. */
 export const INSTALL_FAILED = 125;
 
@@ -394,8 +400,8 @@ export function partInstalls(root: string): Array<{ part: string; command: strin
     const command =
       runner === 'npm'
         ? fs.existsSync(path.join(folder, 'package-lock.json'))
-          ? 'npm ci --no-audit --no-fund'
-          : 'npm install --no-audit --no-fund'
+          ? 'npm ci --include=dev --no-audit --no-fund'
+          : 'npm install --include=dev --no-audit --no-fund'
         : `corepack ${runner} install`;
     out.push({ part, command });
   }

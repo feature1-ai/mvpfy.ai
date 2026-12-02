@@ -975,7 +975,7 @@ describe('a story whose checks fail', () => {
     agentChanges(h, IDS.repoApi);
     expect(await h.engine.run(checkpoint, never)).toBe('ready_for_testing');
     const commands = h.runner.calls.map((c) => c.command);
-    const install = commands.findIndex((c) => c.includes('npm install --no-audit'));
+    const install = commands.findIndex((c) => c.includes('npm install --include=dev --no-audit'));
     const test = commands.findIndex((c) => c.includes('npm test'));
     expect(install).toBeGreaterThanOrEqual(0);
     expect(install).toBeLessThan(test);

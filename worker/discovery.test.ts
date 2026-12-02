@@ -70,13 +70,17 @@ describe('finding checks nobody named', () => {
       'backend/package.json': JSON.stringify({ scripts: { test: 'jest' } }),
     });
     const byName = Object.fromEntries(discoverChecks(root).map((c) => [c.name, c.command]));
-    expect(byName['npm test in frontend']).toContain('npm ci --no-audit --no-fund');
+    expect(byName['npm test in frontend']).toContain('npm ci --include=dev --no-audit --no-fund');
     expect(byName['npm test in frontend']).not.toContain('npm install');
+    // devDependencies too: the image's NODE_ENV=production left jest out.
+    expect(byName['npm test in backend']).toContain('--include=dev');
     // A part's install that fails exits 125, which verify reads as "could not run".
     expect(byName['npm test in frontend']).toMatch(
-      /npm ci --no-audit --no-fund \|\| exit 125\) && npm test/
+      /npm ci --include=dev --no-audit --no-fund \|\| exit 125\) && npm test/
     );
-    expect(byName['npm test in backend']).toContain('npm install --no-audit --no-fund');
+    expect(byName['npm test in backend']).toContain(
+      'npm install --include=dev --no-audit --no-fund'
+    );
   });
 
   it('checks any top-level folder that is a package, not only the usual names', () => {
@@ -89,8 +93,8 @@ describe('finding checks nobody named', () => {
     });
     expect(summary()).toEqual(['npm test in backend', 'npm test in mcp-server']);
     expect(partInstalls(root)).toEqual([
-      { part: 'backend', command: 'npm install --no-audit --no-fund' },
-      { part: 'mcp-server', command: 'npm ci --no-audit --no-fund' },
+      { part: 'backend', command: 'npm install --include=dev --no-audit --no-fund' },
+      { part: 'mcp-server', command: 'npm ci --include=dev --no-audit --no-fund' },
     ]);
     files({ 'mcp-server/node_modules/.keep': '' });
     expect(partInstalls(root).map((p) => p.part)).toEqual(['backend']);

@@ -314,8 +314,8 @@ export class Verifier {
       : has('yarn.lock')
         ? 'corepack yarn install --frozen-lockfile'
         : has('package-lock.json') || has('npm-shrinkwrap.json')
-          ? 'npm ci --no-audit --no-fund'
-          : 'npm install --no-audit --no-fund';
+          ? 'npm ci --include=dev --no-audit --no-fund'
+          : 'npm install --include=dev --no-audit --no-fund';
     // Never committed by accident, whatever the repository's own .gitignore says.
     const exclude =
       'git check-ignore -q node_modules || echo node_modules/ >> "$(git rev-parse --git-path info/exclude)"';

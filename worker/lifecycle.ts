@@ -99,6 +99,24 @@ export class Feature1Lifecycle {
     }
   }
 
+  /**
+   * After a fix for requested changes is on the item's pull request, with its
+   * checks passing: back to the reviewer (request_review). True when it went
+   * back; false when the item was not waiting on requested changes, which
+   * Feature1 refuses and is no failure here.
+   */
+  async reviewAgain(code: string): Promise<boolean> {
+    try {
+      await this.mcp.call('request_review', { session_id: code });
+      this.log(`${code}: sent back to its reviewer`);
+      return true;
+    } catch (error) {
+      const message = (error as Error).message;
+      if (/requested changes|NOT_CHANGES_REQUESTED/i.test(message)) return false;
+      throw error;
+    }
+  }
+
   /** A build that stopped: what stopped it, and what lets it go on. */
   async stopped(codes: string[], runLabel: string, cause: string, next: string): Promise<void> {
     const body = `mvpfy runner · ${runLabel} stopped.\n\nWhy: ${cause}\n\nNext: ${next}`;

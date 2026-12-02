@@ -779,6 +779,18 @@ export async function chat(name: string, conversation: string): Promise<number> 
               .note(connection.feature1BaseUrl, connection.token, request.code, body)
               .catch(() => false)
           : Promise.resolve(false),
+      // A story or bug whose reviewer asked for changes goes back to them once
+      // the fix is on its pull request (FEA-US-618). The connection is read
+      // again at that moment: the host renews it beside the worker.
+      ...(connection?.via === 'mcp' && trackedCodes([request.code]).length
+        ? {
+            reviewAgain: () => {
+              const now = new Feature1ConnectionStore(secretsDirFrom()).load() ?? connection;
+              const mcp = new Feature1Mcp(now.feature1BaseUrl, now.token);
+              return new Feature1Lifecycle(mcp, log).reviewAgain(request.code);
+            },
+          }
+        : {}),
       restart: () =>
         restartPreview(ctx.workspace, name, { runner: untrusted, env: checkEnvironment, log }),
       template: chatTemplate(),

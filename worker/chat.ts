@@ -78,6 +78,12 @@ export interface ChatOutcome {
   branch?: string;
   noted: boolean;
   restarted: boolean;
+  /**
+   * The work item went back to its reviewer: the fix landed on its pull
+   * request after changes were requested (FEA-US-618). False when nothing
+   * was waiting on changes, or the change opened a pull request of its own.
+   */
+  reviewRequested?: boolean;
 }
 
 export interface ChatDeps {
@@ -107,6 +113,12 @@ export interface ChatDeps {
     Partial<Pick<PullRequests, 'ensure'>>;
   /** A note on the work item in Feature1; false when it could not be made. */
   note: (body: string) => Promise<boolean>;
+  /**
+   * Send the work item back to its reviewer, once a change has been pushed
+   * to its existing pull request with its checks passing. Resolves true when
+   * it went back, false when it was not waiting on requested changes.
+   */
+  reviewAgain?: () => Promise<boolean>;
   /** Restart the link's stack, for a change it only picks up that way. */
   restart: () => Promise<void>;
   template: string;
@@ -434,6 +446,15 @@ _Opened by mvpfy from a chat in the MVP environment._`,
   outcome.noted = await deps.note(
     `${body}${outcome.pullRequest ? `\n\nPull request: ${outcome.pullRequest}` : ''}\n\n_Recorded by mvpfy._`
   );
+  // The fix is on the item's own pull request, checked: if its reviewer had
+  // asked for changes, it goes back to them now, not when someone remembers.
+  // A change that opened a pull request of its own is not that item's fix.
+  if (deps.reviewAgain && !outcome.branch) {
+    outcome.reviewRequested = await deps.reviewAgain().catch((error: Error) => {
+      deps.log(`it could not be sent back for review: ${error.message}`);
+      return false;
+    });
+  }
   return outcome;
 }
 

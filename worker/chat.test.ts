@@ -228,6 +228,55 @@ describe('a conversation beside a test link', () => {
     expect(w.calls.some((c) => c.startsWith('pr comment'))).toBe(false);
   });
 
+  it('sends the item back to its reviewer once the fix is on its pull request, checked', async () => {
+    // FEA-US-618: a fix for requested changes made from the chat used to wait
+    // in Changes required until someone remembered to ask for review again.
+    const w = world({ replies: ['Fixed the locator.\nChanged: yes\nRestart: no'], edits: [true] });
+    let asked = 0;
+    w.deps.reviewAgain = async () => (asked++, w.calls.push('review again'), true);
+    const outcome = await chatTurn(repo.dir, [repo], request, w.deps);
+    expect(outcome).toMatchObject({ pushed: true, reviewRequested: true });
+    expect(asked).toBe(1);
+    // After the pull request and Feature1 have the change, not before.
+    expect(w.calls.slice(-2)).toEqual([
+      'feature1 note: **Changed from the test link** by Abdul:',
+      'review again',
+    ]);
+  });
+
+  it('does not send it back when the fix is held back, or opened a pull request of its own', async () => {
+    const failing = world({
+      replies: ['Done.\nChanged: yes\nRestart: no', 'Tried.\nChanged: no\nRestart: no'],
+      edits: [true, false],
+      checks: ['failed', 'failed'],
+    });
+    let asked = 0;
+    failing.deps.reviewAgain = async () => (asked++, true);
+    expect((await chatTurn(repo.dir, [repo], request, failing.deps)).pushed).toBe(false);
+
+    const fresh = world({ replies: ['Done.\nChanged: yes\nRestart: no'], edits: [true] });
+    fresh.deps.reviewAgain = async () => (asked++, true);
+    fresh.deps.pullRequests.ensure = async () =>
+      ({ url: 'https://github.com/feature1-ai/thankyoudoctor/pull/9', number: 9 }) as never;
+    const opened = await chatTurn(
+      repo.dir,
+      [{ ...repo, branch: null }],
+      { ...request, newBranch: 'mvpfy/chat-abc123' },
+      fresh.deps
+    );
+    expect(opened.branch).toBe('mvpfy/chat-abc123');
+    expect(asked).toBe(0);
+  });
+
+  it('keeps the change pushed when sending it back for review fails', async () => {
+    const w = world({ replies: ['Done.\nChanged: yes\nRestart: no'], edits: [true] });
+    w.deps.reviewAgain = async () => {
+      throw new Error('Feature1 could not be reached');
+    };
+    const outcome = await chatTurn(repo.dir, [repo], request, w.deps);
+    expect(outcome).toMatchObject({ pushed: true, reviewRequested: false, noted: true });
+  });
+
   it('never takes a base-branch change to a branch that is not mvpfy’s', async () => {
     const w = world({ replies: ['Done.\nChanged: yes\nRestart: no'], edits: [true] });
     w.deps.pullRequests.ensure = async () => ({}) as never;

@@ -129,6 +129,32 @@ describe('handing a build over', () => {
   });
 });
 
+describe('sending a fixed item back to its reviewer', () => {
+  it('asks Feature1 for review again, and says so', async () => {
+    const mcp = fakeMcp();
+    const lines: string[] = [];
+    expect(await new Feature1Lifecycle(mcp, (l) => lines.push(l)).reviewAgain('FEA-BUG-84')).toBe(
+      true
+    );
+    expect(mcp.calls).toEqual([{ name: 'request_review', args: { session_id: 'FEA-BUG-84' } }]);
+    expect(lines).toEqual(['FEA-BUG-84: sent back to its reviewer']);
+  });
+
+  it('is not a failure when the item was not waiting on requested changes', async () => {
+    const mcp = fakeMcp({
+      request_review: 'Only a story with requested changes can be sent back for review.',
+    });
+    expect(await new Feature1Lifecycle(mcp).reviewAgain('FEA-BUG-84')).toBe(false);
+  });
+
+  it('lets any other failure through', async () => {
+    const mcp = fakeMcp({ request_review: 'Feature1 could not be reached' });
+    await expect(new Feature1Lifecycle(mcp).reviewAgain('FEA-BUG-84')).rejects.toThrow(
+      /could not be reached/
+    );
+  });
+});
+
 describe('the evidence comment', () => {
   it('names an unchanged repository as unchanged', () => {
     expect(

@@ -1409,8 +1409,12 @@ export async function productMapCommand(): Promise<number> {
       // The results go to a file: a big product's run far outgrows what a command's output keeps.
       const outDir = path.join(root, 'cache', 'semgrep');
       fs.mkdirSync(outDir, { recursive: true });
-      // Semgrep's container runs as a user of its own.
-      fs.chmodSync(outDir, 0o777);
+      // Semgrep's container runs as a user of its own. A folder made by someone else is theirs to open.
+      try {
+        fs.chmodSync(outDir, 0o777);
+      } catch {
+        // Left as it is; the scan says so if it cannot write there.
+      }
       const outFile = path.join(outDir, `${c.folder}.json`);
       fs.rmSync(outFile, { force: true });
       const scan = await untrusted.run(

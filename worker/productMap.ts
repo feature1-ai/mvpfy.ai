@@ -418,7 +418,8 @@ export function tablesNamed(text: string, known: Set<string>): string[] {
 /** Express routes a file declares, without where they are mounted. */
 export function expressRoutes(text: string, file: string): Route[] {
   const out: Route[] = [];
-  const re = /\b(?:router|app|api|routes?)\.(get|post|put|patch|delete)\(\s*(['"`])([^'"`]+)\2/g;
+  const re =
+    /\b(?:router|app|\w+Router)\.(get|post|put|patch|delete|all)\(\s*(['"`])(\/[^'"`]*)\2/g;
   for (const m of text.matchAll(re)) {
     out.push({
       method: (m[1] ?? '').toUpperCase(),

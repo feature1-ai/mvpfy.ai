@@ -120,6 +120,13 @@ describe('the product map', () => {
   });
 
   it('lists routes with where they are mounted', () => {
+    // A client calling the API is not a route.
+    expect(
+      expressRoutes(
+        "api.get('/api/workflows'); axios.post('/x'); fetchRouter.get('/ok', h)",
+        'frontend/a.js'
+      )
+    ).toEqual([{ method: 'GET', path: '/ok', at: { path: 'frontend/a.js', line: 1 } }]);
     expect(
       expressRoutes(QUERY, 'backend/routes/workflows.js').map(
         (r) => `${r.method} ${r.path} :${r.at.line}`

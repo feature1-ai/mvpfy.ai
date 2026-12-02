@@ -400,8 +400,15 @@ export async function implement(reference: string): Promise<number> {
   const runLabel = `build ${execution.id.slice(0, 8)}`;
   const tracked =
     connection.via === 'mcp' ? trackedCodes(feature.stories.map((story) => story.code)) : [];
+  // The connection is loaded again for every call: the host renews its
+  // access beside it, and a build that outlived the token it started with
+  // (a laptop closed overnight) could not report anything at the end.
+  const freshMcp = () => {
+    const now = new Feature1ConnectionStore(secretsDirFrom()).load() ?? connection;
+    return new Feature1Mcp(now.feature1BaseUrl, now.token);
+  };
   const lifecycle = tracked.length
-    ? new Feature1Lifecycle(new Feature1Mcp(connection.feature1BaseUrl, connection.token), log)
+    ? new Feature1Lifecycle({ call: (name, args) => freshMcp().call(name, args) }, log)
     : null;
   if (lifecycle) {
     const started = await lifecycle.start(tracked);

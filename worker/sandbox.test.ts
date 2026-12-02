@@ -6,7 +6,7 @@ import { commandFrom, secretsDirFrom } from './config';
 import { CommandResult, CommandRunner, RunOptions, ShellRunner } from './exec';
 import { Redactor } from './redact';
 import { RemoteRunner, crossingEnv, sandboxClientFrom } from './remoteRunner';
-import { SandboxServer, parseRunRequest, sandboxServerConfigFrom } from './sandbox';
+import { SandboxServer, parseRunRequest, prepareTmpDir, sandboxServerConfigFrom } from './sandbox';
 
 const TOKEN = 'sandbox-token-'.padEnd(40, 'x');
 // The worker runs on Linux and macOS and says so at start-up. What these check
@@ -242,5 +242,59 @@ describe.runIf(POSIX)('a worker and its sandbox, over a real connection', () => 
     } finally {
       delete process.env.MVPFY_SANDBOX_TEST_MARKER;
     }
+  });
+});
+
+describe("the sandbox's temporary files", () => {
+  const open: SandboxServer[] = [];
+  afterEach(async () => {
+    await Promise.all(open.splice(0).map((server) => server.close()));
+  });
+
+  it('live on the work volume, emptied when it starts, and every command is told so', async () => {
+    // One sandbox serves every build running at once, and its /tmp is a
+    // small in-memory disk: Jest's cache filled it and every test that wrote
+    // a temporary file failed with ENOSPC.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mvpfy-sandbox-root-'));
+    const tmpDir = path.join(root, 'tmp', 'sandbox');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'left-by-an-earlier-build'), 'x');
+    const held = new HeldRunner();
+    const server = new SandboxServer({ token: TOKEN, port: 0, root, tmpDir }, held, () => {}, 20);
+    open.push(server);
+    const port = await server.listen('127.0.0.1');
+    expect(fs.readdirSync(tmpDir)).toEqual([]);
+
+    const remote = new RemoteRunner(
+      { url: `http://127.0.0.1:${port}`, token: TOKEN },
+      new Redactor(),
+      2_000
+    );
+    const pending = remote.run('npx jest', { cwd: root, env: { PATH: '/bin', TMPDIR: '/tmp' } });
+    await expect.poll(() => held.calls.length).toBe(1);
+    expect(held.calls[0]?.opts.env).toEqual({
+      PATH: '/bin',
+      TMPDIR: tmpDir,
+      TMP: tmpDir,
+      TEMP: tmpDir,
+    });
+    held.release({ stdout: 'ok' });
+    await pending;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('is never outside the work root, and never the root itself', () => {
+    expect(() => prepareTmpDir({ token: TOKEN, port: 0, root: '/work', tmpDir: '/tmp/x' })).toThrow(
+      /inside \/work/
+    );
+    expect(() => prepareTmpDir({ token: TOKEN, port: 0, root: '/work', tmpDir: '/work' })).toThrow(
+      /inside \/work/
+    );
+  });
+
+  it('is under the root, by default', () => {
+    expect(sandboxServerConfigFrom({ MVPFY_SANDBOX_TOKEN: TOKEN }, '/w').tmpDir).toBe(
+      '/w/tmp/sandbox'
+    );
   });
 });

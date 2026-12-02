@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
 import { AddressInfo } from 'node:net';
@@ -46,6 +47,35 @@ export interface SandboxServerConfig {
   port: number;
   /** Commands run under this directory and nowhere else. */
   root: string;
+  /**
+   * Where what the sandbox runs keeps its temporary files (TMPDIR, TMP,
+   * TEMP): on the work volume, emptied when the sandbox starts. The
+   * container's own /tmp is a small in-memory disk, and one sandbox now
+   * serves every build running at once: Jest's cache alone filled it, and
+   * every test that wrote a temporary file failed with ENOSPC from then on.
+   */
+  tmpDir?: string;
+}
+
+/** Empties and makes the sandbox's temporary directory. Never outside root. */
+export function prepareTmpDir(config: SandboxServerConfig): string | null {
+  const dir = config.tmpDir;
+  if (!dir) return null;
+  const resolved = path.resolve(dir);
+  if (resolved === path.resolve(config.root) || !isInside(config.root, resolved)) {
+    throw new Error(`The sandbox's temporary directory must be inside ${config.root}`);
+  }
+  fs.rmSync(resolved, { recursive: true, force: true });
+  fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
+  return resolved;
+}
+
+/** The environment a command runs with: the worker's, with temporary files under tmpDir. */
+export function runEnv(
+  requested: Record<string, string>,
+  tmpDir: string | null
+): Record<string, string> {
+  return tmpDir ? { ...requested, TMPDIR: tmpDir, TMP: tmpDir, TEMP: tmpDir } : requested;
 }
 
 const MIN_TOKEN = 32;
@@ -63,7 +93,7 @@ export function sandboxServerConfigFrom(env: NodeJS.ProcessEnv, root: string): S
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('MVPFY_SANDBOX_PORT must be a port number');
   }
-  return { token: sandboxTokenFrom(env), port, root };
+  return { token: sandboxTokenFrom(env), port, root, tmpDir: path.join(root, 'tmp', 'sandbox') };
 }
 
 /** Compared in constant time, and by digest so lengths need not match. */
@@ -136,6 +166,7 @@ function readJson(req: http.IncomingMessage): Promise<unknown> {
 export class SandboxServer {
   private readonly running = new Map<string, AbortController>();
   private server: http.Server | null = null;
+  private tmpDir: string | null = null;
 
   constructor(
     private readonly config: SandboxServerConfig,
@@ -146,6 +177,7 @@ export class SandboxServer {
 
   /** Resolves with the port it is listening on. */
   listen(host = '0.0.0.0'): Promise<number> {
+    this.tmpDir = prepareTmpDir(this.config);
     return new Promise((resolve, reject) => {
       const server = http.createServer((req, res) => {
         this.handle(req, res).catch((error: Error) => {
@@ -229,8 +261,9 @@ export class SandboxServer {
       result = await this.runner.run(request.command, {
         cwd: request.cwd,
         // The worker's choice of environment and nothing of this process's,
-        // so the sandbox's own token is not handed to what it runs.
-        env: request.env,
+        // so the sandbox's own token is not handed to what it runs. Only
+        // where temporary files go is the sandbox's (prepareTmpDir).
+        env: runEnv(request.env, this.tmpDir),
         signal: controller.signal,
         ...(request.timeoutMs ? { timeoutMs: request.timeoutMs } : {}),
         ...(request.maxOutputBytes ? { maxOutputBytes: request.maxOutputBytes } : {}),

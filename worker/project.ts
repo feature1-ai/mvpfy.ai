@@ -112,7 +112,7 @@ export class ProjectStore {
 
   save(project: Project): void {
     fs.mkdirSync(this.root, { recursive: true });
-    const temporary = `${this.file}.${process.pid}.tmp`;
+    const temporary = `${this.file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     fs.writeFileSync(temporary, `${JSON.stringify(project, null, 2)}\n`);
     fs.renameSync(temporary, this.file);
   }

@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Execution, ExecutionState, RepositoryOutcome } from '../shared/runner/contract';
@@ -114,7 +115,7 @@ export class ExecutionStore {
     const execution: Execution = { ...checkpoint.execution };
     delete execution.credentials;
     const next = { ...checkpoint, execution, updatedAt: now.toISOString() };
-    const temp = `${file}.${process.pid}.tmp`;
+    const temp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     fs.writeFileSync(temp, JSON.stringify(next, null, 2), 'utf8');
     fs.renameSync(temp, file);
   }

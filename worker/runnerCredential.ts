@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -79,7 +80,7 @@ export class RunnerCredentialStore {
    */
   save(saved: SavedRunner): void {
     fs.mkdirSync(this.root, { recursive: true });
-    const temporary = `${this.file}.${process.pid}.tmp`;
+    const temporary = `${this.file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
     fs.writeFileSync(temporary, `${JSON.stringify(saved, null, 2)}\n`, { mode: 0o600 });
     fs.chmodSync(temporary, 0o600);
     fs.renameSync(temporary, this.file);

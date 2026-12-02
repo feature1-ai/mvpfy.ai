@@ -1,6 +1,15 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import {
+  ClassRelation,
+  CodeClass,
+  classRelations,
+  importsOf,
+  jsClasses,
+  pyClasses,
+} from './codeStructure';
+
 /**
  * A map of a product, read from its repositories (and its database, when
  * the workspace connects one), for the Design and architecture page.
@@ -80,6 +89,11 @@ export interface ProductMap {
   routes: Route[];
   /** Which tables each code file names. */
   uses: Record<string, string[]>;
+  /** Classes and interfaces, and what each creates and uses. */
+  classes: CodeClass[];
+  classRelations: ClassRelation[];
+  /** Which files each file imports, among the product's own. */
+  imports: Record<string, string[]>;
   folders: Array<{ path: string; lines: number }>;
   files: CodeFile[];
   semgrep: { ran: boolean; reason?: string; findings: Finding[] };
@@ -581,7 +595,10 @@ export interface CheckoutFiles {
  */
 export function readStructure(
   checkouts: Array<{ prefix: string; files: CheckoutFiles }>
-): Pick<ProductMap, 'tables' | 'relations' | 'joins' | 'routes' | 'uses'> {
+): Pick<
+  ProductMap,
+  'tables' | 'relations' | 'joins' | 'routes' | 'uses' | 'classes' | 'classRelations' | 'imports'
+> {
   const found: Array<{ tables: Table[]; relations: Relation[] }> = [];
   const code: Array<{ file: string; text: string }> = [];
   for (const { prefix, files } of checkouts) {
@@ -608,7 +625,10 @@ export function readStructure(
 export function withCode(
   schema: { tables: Table[]; relations: Relation[] },
   code: Array<{ file: string; text: string }>
-): Pick<ProductMap, 'tables' | 'relations' | 'joins' | 'routes' | 'uses'> {
+): Pick<
+  ProductMap,
+  'tables' | 'relations' | 'joins' | 'routes' | 'uses' | 'classes' | 'classRelations' | 'imports'
+> {
   const known = new Set(schema.tables.map((t) => t.name));
   const related = new Set(schema.relations.map((r) => [r.from, r.to].sort().join('|')));
   const joins: CodeJoin[] = [];
@@ -632,7 +652,30 @@ export function withCode(
     const named = tablesNamed(text, known);
     if (named.length) uses[file] = named;
   }
-  return { ...schema, joins, routes, uses };
+  // Classes, what they inherit, create and use; and which file imports which.
+  const classes: CodeClass[] = [];
+  for (const { file, text } of code) {
+    classes.push(...(/\.py$/.test(file) ? pyClasses(text, file) : jsClasses(text, file)));
+  }
+  const classNames = new Set(classes.map((c) => c.name));
+  const classLinks: ClassRelation[] = [];
+  const imports: Record<string, string[]> = {};
+  const files = new Set(code.map((c) => c.file));
+  for (const { file, text } of code) {
+    if (classes.some((c) => c.file === file))
+      classLinks.push(...classRelations(text, file, classes, classNames));
+    const imported = importsOf(text, file, files);
+    if (imported.length) imports[file] = imported;
+  }
+  return {
+    ...schema,
+    joins,
+    routes,
+    uses,
+    classes: classes.slice(0, 5000),
+    classRelations: classLinks,
+    imports,
+  };
 }
 
 export function readMap(root: string): ProductMap | null {

@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { reusingDependencies } from './dependencyReuse';
 import * as path from 'node:path';
 import { checkEnv } from './childEnv';
 import { INSTALL_FAILED, discoverChecks, partInstalls } from './discovery';
@@ -275,7 +276,7 @@ export class Verifier {
     const failed: string[] = [];
     if (await this.installDependencies(repositoryId, worktree, signal)) failed.push('(root)');
     for (const { part, command } of partInstalls(worktree)) {
-      const res = await this.runner.run(command, {
+      const res = await this.runner.run(reusingDependencies(command), {
         cwd: path.join(worktree, part),
         env: this.env,
         timeoutMs: 20 * 60_000,
@@ -320,7 +321,7 @@ export class Verifier {
     const exclude =
       'git check-ignore -q node_modules || echo node_modules/ >> "$(git rev-parse --git-path info/exclude)"';
     const started = Date.now();
-    const res = await this.runner.run(`${exclude}; ${install}`, {
+    const res = await this.runner.run(`${exclude}\n${reusingDependencies(install)}`, {
       cwd: worktree,
       env: this.env,
       timeoutMs: 20 * 60_000,

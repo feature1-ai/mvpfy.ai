@@ -1406,12 +1406,21 @@ export async function productMapCommand(): Promise<number> {
     let reason: string | undefined;
     for (const c of checkouts) {
       // Each checkout is a worktree whose .git points into a clone Semgrep cannot see: no git.
+      // The results go to a file: a big product's run far outgrows what a command's output keeps.
+      const outDir = path.join(root, 'cache', 'semgrep');
+      fs.mkdirSync(outDir, { recursive: true });
+      // Semgrep's container runs as a user of its own.
+      fs.chmodSync(outDir, 0o777);
+      const outFile = path.join(outDir, `${c.folder}.json`);
+      fs.rmSync(outFile, { force: true });
       const scan = await untrusted.run(
-        `docker run --rm -v ${posixQuote(`${c.dir}:/src:ro`)} semgrep/semgrep:latest semgrep scan --config p/default --json --metrics=off --quiet --timeout 20 --no-git-ignore --exclude node_modules --exclude dist --exclude build --exclude vendor --exclude .next /src`,
+        `docker run --rm -v ${posixQuote(`${c.dir}:/src:ro`)} -v ${posixQuote(`${outDir}:/out`)} semgrep/semgrep:latest semgrep scan --config p/default --json --output ${posixQuote(`/out/${c.folder}.json`)} --metrics=off --quiet --timeout 20 --no-git-ignore --exclude node_modules --exclude dist --exclude build --exclude vendor --exclude .next /src`,
         { cwd: c.dir, env: checkEnvironment, timeoutMs: 20 * 60_000 }
       );
       try {
-        for (const f of semgrepFindings(scan.stdout, '/src')) {
+        const results = fs.readFileSync(outFile, 'utf8');
+        fs.rmSync(outFile, { force: true });
+        for (const f of semgrepFindings(results, '/src')) {
           findings.push({
             ...f,
             at: { ...f.at, path: c.prefix ? `${c.prefix}/${f.at.path}` : f.at.path },
@@ -1419,10 +1428,16 @@ export async function productMapCommand(): Promise<number> {
         }
       } catch {
         // Semgrep ends every complaint with "Try running the command yourself": say what it was.
+        // Its warning about git's safe.directory comes every time, and is not why.
         const said = (scan.stderr || '')
           .split('\n')
           .map((l) => l.trim())
-          .filter((l) => l && !/^(-+|Try running the command yourself.*)$/.test(l));
+          .filter(
+            (l) =>
+              l &&
+              !/^(-+|Try running the command yourself.*)$/.test(l) &&
+              !/safe\.directory|not a git repository|Possible reasons|^- |^\(/.test(l)
+          );
         reason =
           said.find((l) => /error|fatal|failed|denied|not found/i.test(l)) ??
           said[0] ??

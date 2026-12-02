@@ -84,6 +84,22 @@ import { ensureSignInFolders } from './signInFolders';
 import { Feature1Transport } from './transport';
 import { VerificationResult, Verifier } from './verify';
 import { Worker } from './worker';
+import {
+  CodeFile,
+  DATABASE_COLUMNS_SQL,
+  DATABASE_FKS_SQL,
+  MAP_FILE,
+  ProductMap,
+  churn,
+  databaseTables,
+  foldersOf,
+  isMappedCode,
+  mergeTables,
+  readMap,
+  readStructure,
+  semgrepFindings,
+} from './productMap';
+import { askPrompt, checkedAnswer } from './mapAsk';
 
 /**
  * The headless entry point.
@@ -1242,6 +1258,260 @@ export async function dataCheck(): Promise<number> {
   return 0;
 }
 
+/**
+ * `map`: a map of the product for the Design and architecture page, read
+ * from a fresh checkout of each repository's base branch and, when the
+ * workspace connects one, its database. Written to the work volume as
+ * product-map.json, with a MAP line saying what was found.
+ */
+export async function productMapCommand(): Promise<number> {
+  ensureSignInFolders();
+  const { repos, tenantId, root } = projectContext();
+  const redactor = new Redactor().remember(...secretsIn(configWithoutRunner(process.env)));
+  const runner = new ShellRunner(redactor);
+  const probe = new ShellSetupCommands();
+  const github = operatorGithubToken() ?? (await ghLoginToken((c) => probe.probe(c)));
+  if (github) redactor.remember(github);
+  const credentials = new ExecutionCredentialSession(github);
+  const git = new Git(runner, new Layout(root), process.env, credentials.git);
+  const { untrusted, checkEnvironment, engine } = await untrustedSide(runner, redactor);
+  if (engine) git.removeStubborn = removeThroughEngine(untrusted, checkEnvironment);
+
+  credentials.begin({ repositories: repos } as never);
+  const base = path.join(root, 'map');
+  let checked: Awaited<ReturnType<typeof checkOutWorkspace>>;
+  try {
+    checked = await checkOutWorkspace(git, tenantId, repos, base, (repo) => repo.base_branch);
+  } finally {
+    credentials.end();
+  }
+  const folders = Object.keys(checked.commits);
+  const single = repos.length === 1;
+  const checkouts = folders.map((folder) => {
+    const dir = single ? checked.dir : path.join(checked.dir, folder);
+    return { folder, dir, prefix: single ? '' : folder };
+  });
+
+  const listed = new Map<string, string[]>();
+  for (const c of checkouts) {
+    const out = await runner.run('git ls-files -z', { cwd: c.dir, timeoutMs: 60_000 });
+    listed.set(c.dir, out.stdout.split('\0').filter(Boolean));
+  }
+  const structure = readStructure(
+    checkouts.map((c) => ({
+      prefix: c.prefix,
+      files: {
+        list: listed.get(c.dir) ?? [],
+        read: (file: string) => {
+          try {
+            return fs.readFileSync(path.join(c.dir, file), 'utf8');
+          } catch {
+            return '';
+          }
+        },
+      },
+    }))
+  );
+  log(
+    `schema: ${structure.tables.length} tables, ${structure.relations.length} foreign keys, ${structure.joins.length} joins only in the code, ${structure.routes.length} routes`
+  );
+
+  // The live database, when the workspace connects one: the truth about what exists.
+  let tables = structure.tables;
+  let relations = structure.relations;
+  const data = (() => {
+    try {
+      return readEnvironmentData(root);
+    } catch {
+      return null;
+    }
+  })();
+  if (data && engine) {
+    try {
+      const password = rememberDataPassword(redactor, data);
+      const cwd = path.join(root, 'cache');
+      fs.mkdirSync(cwd, { recursive: true });
+      const address = onThisMachine(data.host)
+        ? await hostMachineAddress(untrusted, checkEnvironment, cwd)
+        : null;
+      const conninfo = [
+        `host=${reachableHost(data)}`,
+        `port=${data.port}`,
+        `user=${data.user}`,
+        `dbname=${data.database}`,
+        'connect_timeout=10',
+        data.ssl ? 'sslmode=require' : 'sslmode=prefer',
+      ].join(' ');
+      const query = async (sql: string) => {
+        const result = await untrusted.run(
+          [
+            'docker run --rm',
+            address ? `--add-host host.docker.internal:${address}` : '',
+            '-e PGPASSWORD postgres:16-alpine psql',
+            posixQuote(conninfo),
+            "-tA -F '|' -c",
+            posixQuote(sql),
+          ]
+            .filter(Boolean)
+            .join(' '),
+          { cwd, env: { ...checkEnvironment, PGPASSWORD: password }, timeoutMs: 5 * 60_000 }
+        );
+        if (result.code !== 0)
+          throw new Error((result.stderr || result.stdout).trim().split('\n').slice(-1)[0]);
+        return result.stdout;
+      };
+      const live = databaseTables(await query(DATABASE_COLUMNS_SQL), await query(DATABASE_FKS_SQL));
+      const merged = mergeTables([{ tables, relations }, live]);
+      tables = merged.tables;
+      relations = merged.relations;
+      log(`database: ${live.tables.length} tables, ${live.relations.length} foreign keys`);
+    } catch (error) {
+      log(`the database could not be read: ${(error as Error).message}`);
+    }
+  }
+
+  // Size and history.
+  const files: CodeFile[] = [];
+  for (const c of checkouts) {
+    const history = await runner.run('git log --since=90.days --name-only --format=', {
+      cwd: c.dir,
+      timeoutMs: 5 * 60_000,
+    });
+    const changes = churn(history.stdout);
+    for (const rel of listed.get(c.dir) ?? []) {
+      if (!isMappedCode(rel)) continue;
+      let lines = 0;
+      try {
+        const text = fs.readFileSync(path.join(c.dir, rel), 'utf8');
+        lines = text.split('\n').length;
+      } catch {
+        continue;
+      }
+      files.push({
+        path: c.prefix ? `${c.prefix}/${rel}` : rel,
+        lines,
+        changes: changes.get(rel) ?? 0,
+      });
+    }
+  }
+
+  // Semgrep, in the tenant's engine. A scan that cannot run says why.
+  let semgrep: ProductMap['semgrep'] = {
+    ran: false,
+    reason: 'This runner has no Docker engine',
+    findings: [],
+  };
+  if (engine) {
+    const findings: ProductMap['semgrep']['findings'] = [];
+    let reason: string | undefined;
+    for (const c of checkouts) {
+      const scan = await untrusted.run(
+        `docker run --rm -v ${posixQuote(`${c.dir}:/src:ro`)} semgrep/semgrep:latest semgrep scan --config p/default --json --metrics=off --quiet --timeout 20 /src`,
+        { cwd: c.dir, env: checkEnvironment, timeoutMs: 20 * 60_000 }
+      );
+      try {
+        for (const f of semgrepFindings(scan.stdout, '/src')) {
+          findings.push({
+            ...f,
+            at: { ...f.at, path: c.prefix ? `${c.prefix}/${f.at.path}` : f.at.path },
+          });
+        }
+      } catch {
+        reason = (scan.stderr || 'Semgrep said nothing').trim().split('\n').slice(-1)[0];
+      }
+    }
+    semgrep = reason ? { ran: false, reason, findings } : { ran: true, findings };
+    log(semgrep.ran ? `semgrep: ${findings.length} findings` : `semgrep did not run: ${reason}`);
+  }
+
+  const map: ProductMap = {
+    v: 1,
+    builtAt: new Date().toISOString(),
+    repositories: Object.entries(checked.commits).map(([name, at]) => ({ name, ...at })),
+    ...structure,
+    tables,
+    relations,
+    folders: foldersOf(files),
+    files: files.sort((a, b) => b.lines - a.lines),
+    semgrep,
+  };
+  const temporary = path.join(root, `${MAP_FILE}.${process.pid}.tmp`);
+  fs.writeFileSync(temporary, `${JSON.stringify(map)}\n`);
+  fs.renameSync(temporary, path.join(root, MAP_FILE));
+  process.stdout.write(
+    `MAP ${JSON.stringify({
+      tables: tables.length,
+      relations: relations.length,
+      joins: map.joins.length,
+      routes: map.routes.length,
+      files: files.length,
+      findings: semgrep.findings.length,
+      semgrep: semgrep.ran,
+    })}\n`
+  );
+  return 0;
+}
+
+/**
+ * `ask <id>`: answer the question mvpfy cloud left in asks/<id>.request.json
+ * from the map's checkout, every citation checked, as an ANSWER line.
+ */
+export async function askCommand(id: string): Promise<number> {
+  if (!/^r[0-9a-z]{12}$/.test(id)) throw new Error(`Not a question: ${id}`);
+  ensureSignInFolders();
+  const { repos, root } = projectContext();
+  const config = configWithoutRunner(process.env);
+  const redactor = new Redactor().remember(...secretsIn(config));
+  const dir = path.join(root, 'asks');
+  const request = JSON.parse(fs.readFileSync(path.join(dir, `${id}.request.json`), 'utf8')) as {
+    question?: unknown;
+  };
+  const question = String(request.question ?? '')
+    .trim()
+    .slice(0, 500);
+  if (!question) throw new Error('There is no question to answer');
+  const checkout = workspaceDir(path.join(root, 'map'), repos);
+  const map = readMap(root);
+  if (!map || !fs.existsSync(checkout)) {
+    throw new Error('The product has not been mapped yet. Build the map first.');
+  }
+  const { untrusted, agentEnvironment } = await untrustedSide(new ShellRunner(redactor), redactor);
+  const outFile = path.join(dir, `${id}.answer.json`);
+  fs.rmSync(outFile, { force: true });
+  const folders = repos.length === 1 ? [] : [...repositoryFolders(repos).values()];
+  log(
+    `answering from ${map.repositories.map((r) => `${r.name}@${r.commit.slice(0, 7)}`).join(', ')}`
+  );
+  const outcome = await new CliAgentRunner(untrusted, agentEnvironment).run({
+    kind: config.agent,
+    ...(config.agentModel ? { model: config.agentModel } : {}),
+    prompt: askPrompt(question, map, folders, outFile),
+    cwd: checkout,
+    agentDir: path.join(dir, `${id}.agent`),
+    questionsFile: path.join(dir, `${id}.questions.md`),
+    timeoutMs: 20 * 60_000,
+  });
+  let raw: unknown = null;
+  try {
+    raw = JSON.parse(fs.readFileSync(outFile, 'utf8'));
+  } catch {
+    raw = null;
+  }
+  const builtFrom = Object.fromEntries(map.repositories.map((r) => [r.name, r.commit]));
+  const answer = checkedAnswer(raw, question, checkout, builtFrom);
+  fs.rmSync(path.join(dir, `${id}.agent`), { recursive: true, force: true });
+  if (!answer) {
+    log(
+      `no answer was written (the agent ${outcome.timedOut ? 'ran out of time' : `exited ${outcome.code}`})`
+    );
+    return 1;
+  }
+  const checked = answer.steps.filter((s) => s.kind === 'read').length;
+  log(`${answer.steps.length} steps, ${checked} read from the code`);
+  process.stdout.write(`ANSWER ${JSON.stringify(answer)}\n`);
+  return 0;
+}
+
 /** `preview-stop <name>`: take a test link's stack away, data and all. */
 export async function previewStop(name: string): Promise<number> {
   if (!PREVIEW_NAME.test(name)) throw new PreviewError(`Not a preview name: ${name}`);
@@ -1461,6 +1731,8 @@ if (require.main === module) {
     }
     if (command.name === 'preview-stop') process.exit(await previewStop(command.preview));
     if (command.name === 'data-check') process.exit(await dataCheck());
+    if (command.name === 'map') process.exit(await productMapCommand());
+    if (command.name === 'ask') process.exit(await askCommand(command.id));
     if (command.name === 'comment') {
       process.exit(await comment(command.pullRequest, command.preview, command.link));
     }

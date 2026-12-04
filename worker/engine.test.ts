@@ -33,6 +33,35 @@ async function start(execution: Parameters<Harness['claim']>[0]) {
   return { claimed, checkpoint: h.checkpoint(claimed) };
 }
 
+describe('places with the same cause, reported by the agent', () => {
+  it('keeps them on the checkpoint and puts them on the pull request', async () => {
+    const { checkpoint } = await start(featureExecution());
+    agentChanges(h, IDS.repoApi, IDS.repoWeb);
+    h.agent.outcomes = [
+      { tail: 'Fixed.\nSAME_CAUSE views/OutcomeResponseService.js:12 — Outcome chat offers Log a bug it cannot create' },
+    ];
+
+    expect(await h.engine.run(checkpoint, never)).toBe('ready_for_testing');
+
+    const saved = h.store.load(checkpoint.execution.tenant_id, checkpoint.execution.id);
+    expect(saved?.sameCause).toEqual([
+      'views/OutcomeResponseService.js:12 — Outcome chat offers Log a bug it cannot create',
+    ]);
+    expect(h.prs.bodies.length).toBeGreaterThan(0);
+    for (const body of h.prs.bodies) {
+      expect(body).toContain('### Same cause, not fixed here');
+      expect(body).toContain('Outcome chat offers Log a bug it cannot create');
+    }
+  });
+
+  it('leaves the pull request without the section when nothing was reported', async () => {
+    const { checkpoint } = await start(featureExecution());
+    agentChanges(h, IDS.repoApi, IDS.repoWeb);
+    await h.engine.run(checkpoint, never);
+    for (const body of h.prs.bodies) expect(body).not.toContain('Same cause');
+  });
+});
+
 describe('a feature with two stories across two repositories', () => {
   it('builds each story, verifies, opens a pull request each, and hands over', async () => {
     const { claimed, checkpoint } = await start(featureExecution());

@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { sameCauseSection } from './sameCause';
 /**
  * A pull request as the worker records it.
  *
@@ -260,6 +261,8 @@ export function pullRequestBody(input: {
   requirementsRevision: string;
   acceptanceCriteria: Array<{ id: string; text: string }>;
   verification: Array<{ name: string; outcome: string; reason?: string }>;
+  /** Other places with the same cause, reported by the agent and not fixed here. */
+  sameCause?: string[];
 }): string {
   const criteria = input.acceptanceCriteria.length
     ? input.acceptanceCriteria.map((ac) => `- ${ac.text}`).join('\n')
@@ -286,6 +289,9 @@ export function pullRequestBody(input: {
     '| --- | --- | --- |',
     checks,
     '',
+    ...(input.sameCause?.length
+      ? [...sameCauseSection(input.sameCause, '### Same cause, not fixed here'), '']
+      : []),
     `<sub>execution \`${input.executionId}\` · requirements \`${input.requirementsRevision}\`</sub>`,
     '',
   ].join('\n');

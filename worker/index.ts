@@ -451,7 +451,7 @@ export async function implement(reference: string): Promise<number> {
   // why a frozen clock was not enough.
   const feature1 = new FakeFeature1({ leaseMs: PULLED_LEASE_MS });
   feature1.offer(execution);
-  const { worker } = await assemble(config, feature1, redactor);
+  const { worker, store } = await assemble(config, feature1, redactor);
 
   let stopping = false;
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
@@ -483,7 +483,8 @@ export async function implement(reference: string): Promise<number> {
           outcome: result.outcome,
         })
       );
-      await lifecycle.finish(tracked, runLabel, evidence);
+      const sameCause = store.load(execution.tenant_id, execution.id)?.sameCause ?? [];
+      await lifecycle.finish(tracked, runLabel, evidence, sameCause);
     } else {
       await lifecycle.stopped(
         tracked,

@@ -68,6 +68,8 @@ export interface ExecutionCheckpoint {
   updatedAt: string;
   /** Last thing said to Feature1, so a resume does not repeat it. */
   lastMessage?: string;
+  /** Other places the agent found with the same cause as the bug, not fixed here. */
+  sameCause?: string[];
 }
 
 export function freshCheckpoint(execution: Execution, now = new Date()): ExecutionCheckpoint {

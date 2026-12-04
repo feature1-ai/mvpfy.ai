@@ -1,5 +1,6 @@
 import type { ToolResult } from './feature1Mcp';
 import { workKindOf } from './feature1Reader';
+import { sameCauseSection } from './sameCause';
 
 /**
  * What a pulled build tells Feature1 about the stories it builds
@@ -86,8 +87,13 @@ export class Feature1Lifecycle {
    * A finished build: criteria done, with what was verified and at which
    * commit as the evidence on the story.
    */
-  async finish(codes: string[], runLabel: string, evidence: RepositoryEvidence[]): Promise<void> {
-    const body = evidenceComment(runLabel, evidence);
+  async finish(
+    codes: string[],
+    runLabel: string,
+    evidence: RepositoryEvidence[],
+    sameCause: string[] = []
+  ): Promise<void> {
+    const body = evidenceComment(runLabel, evidence, sameCause);
     for (const code of codes) {
       try {
         await this.mcp.call('mark_all_acs_implementation_done', { session_id: code });
@@ -144,7 +150,11 @@ export class Feature1Lifecycle {
 }
 
 /** The evidence comment: per repository, the commit verified and what ran. */
-export function evidenceComment(runLabel: string, evidence: RepositoryEvidence[]): string {
+export function evidenceComment(
+  runLabel: string,
+  evidence: RepositoryEvidence[],
+  sameCause: string[] = []
+): string {
   const lines = [`mvpfy runner · ${runLabel} built and checked this.`];
   for (const repo of evidence) {
     lines.push('');
@@ -156,6 +166,7 @@ export function evidenceComment(runLabel: string, evidence: RepositoryEvidence[]
     for (const test of repo.tests) lines.push(`- passed: ${test}`);
     for (const url of repo.pullRequests) lines.push(`- pull request: ${url}`);
   }
+  if (sameCause.length) lines.push('', ...sameCauseSection(sameCause, 'Same cause, not fixed here:'));
   lines.push('', 'It is ready for its reviewer; the review decides when it goes to testing.');
   return lines.join('\n');
 }

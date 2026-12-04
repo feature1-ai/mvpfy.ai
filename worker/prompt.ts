@@ -1,4 +1,5 @@
 import { AcceptanceCriterion, Execution, Snapshot } from '../shared/runner/contract';
+import { workKindOf } from './feature1Reader';
 
 /**
  * What the agent is told, for one piece of work.
@@ -151,6 +152,30 @@ function instructionBlock(execution: Execution): string {
   return instructions ? `\nThey also asked specifically: ${instructions}\n` : '';
 }
 
+/**
+ * For a bug: the same cause is usually in more places than the one somebody
+ * reported. The agent fixes what the criteria cover, at the root when the
+ * root is what the criteria describe, and names the rest so the product
+ * manager can decide in Feature1 whether to widen the fix. It never widens it
+ * on its own.
+ */
+export function sameCauseBlock(unit: Snapshot): string[] {
+  if (workKindOf(unit.code ?? '') !== 'bug') return [];
+  return [
+    'This is a bug, and its cause is rarely in one place only. Once you know the cause:',
+    '• Look for the same cause elsewhere: other callers of the same code, sibling screens,',
+    '  views or routes built the same way, the same shared prompt, helper, query or rule',
+    '  used for something else. Search the code; do not guess.',
+    '• Fix the places the criteria above cover. Where one change at the shared root fixes',
+    '  them all and the criteria describe that behaviour, prefer the root.',
+    '• Do not fix places the criteria do not cover. Name each one in your last message,',
+    '  one per line, as',
+    '    SAME_CAUSE <file:line or screen> — <what a person would see go wrong there>',
+    '  in plain words a product manager can act on. They are shown on the pull request',
+    '  and in Feature1, where widening the fix is decided. Write none if there are none.',
+  ];
+}
+
 const HARD_RULES = (questionsFile: string) =>
   [
     'Hard rules:',
@@ -240,6 +265,7 @@ export function buildPrompt(ctx: PromptContext): string {
       'Build exactly this. There is no feature document to write and none to go and read:',
       'what is above is the agreed scope in full.',
       '',
+      ...(sameCauseBlock(unit).length ? [...sameCauseBlock(unit), ''] : []),
       HARD_RULES(ctx.questionsFile),
       '',
     ].join('\n');

@@ -192,6 +192,8 @@ export class FakePullRequests {
   /** Earlier builds' open pull requests, by `owner/name#CODE`. */
   earlier = new Map<string, { url: string; number: number; headBranch: string }>();
   closed: Array<{ number: number; comment: string }> = [];
+  /** The body each new pull request was opened with, in order. */
+  bodies: string[] = [];
   private number = 100;
 
   async openForItem(_cwd: string, owner: string, name: string, code: string) {
@@ -219,6 +221,7 @@ export class FakePullRequests {
       throw new Error(`Could not open a pull request for ${target.owner}/${target.name}`);
     }
     this.creates.push(key);
+    this.bodies.push(target.body);
     const record: PullRequestRecord = {
       url: `https://github.com/${target.owner}/${target.name}/pull/${++this.number}`,
       number: this.number,

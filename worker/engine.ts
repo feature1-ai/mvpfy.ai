@@ -33,6 +33,7 @@ import {
 } from './prompt';
 import { readGuidance } from './guidance';
 import { requestedLinkSettings } from './linkSettings';
+import { mergeSameCause, reportedSameCause } from './sameCause';
 import { RepositoryChecks, failureBrief, failureSummary } from './checks';
 import { UnitDriver, runUnits } from '../shared/unitRunner';
 
@@ -546,6 +547,11 @@ export class ExecutionEngine {
         for (const setting of requestedLinkSettings(outcome.tail)) {
           this.log(`link setting: ${setting.key}=${setting.value}`);
         }
+        const sameCause = reportedSameCause(outcome.tail);
+        if (sameCause.length) {
+          checkpoint.sameCause = mergeSameCause(checkpoint.sameCause, sameCause);
+          for (const line of sameCause) this.log(`same cause: ${line}`);
+        }
         noteTouched(unit, await this.commitUnit(checkpoint, worktrees, unit));
         return { kind: 'done' };
       },
@@ -998,6 +1004,7 @@ export class ExecutionEngine {
             outcome: r.outcome,
             ...(r.reason ? { reason: r.reason } : {}),
           })),
+          ...(checkpoint.sameCause?.length ? { sameCause: checkpoint.sameCause } : {}),
         }),
       });
       // Written down the moment it exists. A crash between opening and

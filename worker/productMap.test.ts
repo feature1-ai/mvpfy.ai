@@ -5,6 +5,7 @@ import {
   databaseTables,
   expressRoutes,
   foldersOf,
+  isMappedCode,
   mergeTables,
   mounts,
   prismaTables,
@@ -210,5 +211,20 @@ describe('the map command', () => {
       part: 'classes',
     });
     expect(() => commandFrom(['node', 'worker', 'map', 'tables'])).toThrow();
+  });
+});
+
+describe('what the map counts as code', () => {
+  it('leaves out test helpers and agent folders as well as tests', () => {
+    for (const f of [
+      'backend/__testutils__/db.js',
+      'frontend/src/test-utils/render.ts',
+      '.agents/skills/ship.js',
+      '.claude/hooks/x.js',
+      'backend/routes/__tests__/a.test.js',
+    ]) expect(isMappedCode(f)).toBe(false);
+    for (const f of ['backend/routes/assistant.js', 'frontend/src/os/views/OutcomeView.vue']) {
+      expect(isMappedCode(f)).toBe(true);
+    }
   });
 });

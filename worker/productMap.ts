@@ -477,7 +477,7 @@ export function mounts(text: string, file: string): Array<{ prefix: string; file
 
 export const CODE_FILE = /\.(c|m)?[jt]sx?$|\.(py|rb|go|java|kt|cs|php|rs|swift|vue|svelte|sql)$/;
 const SKIPPED =
-  /(^|\/)(node_modules|dist|build|vendor|\.next|coverage|__tests__|__mocks__|fixtures?)(\/|$)|\.(test|spec)\.[^/]+$|\.min\.js$/;
+  /(^|\/)(node_modules|dist|build|vendor|\.next|coverage|__tests__|__mocks__|__testutils__|test-?utils|\.agents|\.claude|fixtures?)(\/|$)|\.(test|spec)\.[^/]+$|\.min\.js$/;
 
 export function isMappedCode(file: string): boolean {
   return CODE_FILE.test(file) && !SKIPPED.test(file);

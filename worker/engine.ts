@@ -92,6 +92,9 @@ export interface EngineDeps {
 export const DEFAULT_UNIT_ATTEMPTS = 3;
 
 /** How a story is named to a person: its code and its title. */
+/** Tries the agent gets at checks that fail only after the base was merged in. */
+const MERGE_REPAIRS = 2;
+
 /** Files whose change means dependencies have to be installed again. */
 const MANIFEST =
   /(^|\/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.txt|pyproject\.toml|poetry\.lock|Pipfile\.lock|go\.(mod|sum)|Gemfile(\.lock)?|composer\.(json|lock)|Cargo\.(toml|lock))$/;
@@ -376,9 +379,8 @@ export class ExecutionEngine {
     // what would actually land.
     for (const repositoryId of Object.keys(worktrees)) {
       if (signal.aborted) return this.finish(checkpoint, 'cancelled', 'Cancelled part-way');
-      const caught = await this.catchUp(checkpoint, repositoryId, worktrees, units, questionsFile, signal);
+      const caught = await this.catchUp(checkpoint, repositoryId, worktrees, units, questionsFile, checks, signal);
       if (caught === 'cancelled') return this.finish(checkpoint, 'cancelled', 'Cancelled part-way');
-      if (caught === 'moved') checks.forgetBase(repositoryId);
     }
 
     // -- verify -------------------------------------------------------------
@@ -745,6 +747,7 @@ export class ExecutionEngine {
     worktrees: Record<string, string>,
     units: Snapshot[],
     questionsFile: string,
+    checks: RepositoryChecks,
     signal: AbortSignal
   ): Promise<'unchanged' | 'moved' | 'cancelled'> {
     const { execution } = checkpoint;
@@ -770,6 +773,7 @@ export class ExecutionEngine {
       if (merge.base === row.baseCommit) return 'unchanged';
       row.baseCommit = merge.base;
       this.deps.store.save(checkpoint, this.now());
+      checks.forgetBase(repositoryId);
       return 'moved';
     }
     if (merge.outcome === 'conflicts') {
@@ -779,33 +783,14 @@ export class ExecutionEngine {
         `Resolving conflicts with the latest ${repo.base_branch} in ${repo.name}`
       );
       this.log(`${repo.name}: conflicts with ${repo.base_branch} in ${merge.conflicts.join(', ')}`);
-      const planningMcp = this.deps.credentials?.agentMcp() ?? null;
-      const guidance = readGuidance(this.deps.layout.root);
-      const outcome = await this.deps.agent.run({
-        kind: this.deps.agentKind,
-        ...(this.deps.agentModel ? { model: this.deps.agentModel } : {}),
-        prompt: buildMergePrompt(
-          {
-            execution,
-            worktrees,
-            questionsFile,
-            unit: units[units.length - 1] ?? execution.snapshot,
-            planningContext: Boolean(planningMcp),
-            ...(guidance ? { guidance } : {}),
-          },
-          {
-            repositoryName: repo.name,
-            baseBranch: repo.base_branch,
-            worktree: tree,
-            conflicts: merge.conflicts,
-          }
-        ),
-        cwd: this.deps.layout.executionDir(execution.tenant_id, execution.id),
-        agentDir: this.deps.layout.agentDir(execution.tenant_id, execution.id),
-        questionsFile,
-        ...(planningMcp ? { mcp: { url: planningMcp.url, token: planningMcp.token } } : {}),
-        signal,
-      });
+      const outcome = await this.askAgent(checkpoint, worktrees, units, questionsFile, signal, (ctx) =>
+        buildMergePrompt(ctx, {
+          repositoryName: repo.name,
+          baseBranch: repo.base_branch,
+          worktree: tree,
+          conflicts: merge.conflicts,
+        })
+      );
       if (outcome.cancelled || signal.aborted) return 'cancelled';
       const done = await this.deps.git.concludeMerge(tree, merge.conflicts, merge.base);
       if (!done.ok) {
@@ -816,9 +801,11 @@ export class ExecutionEngine {
         return 'unchanged';
       }
     }
+    const builtOn = row.baseCommit;
     row.baseCommit = merge.base;
     row.headCommit = await this.deps.git.headCommit(tree);
     this.deps.store.save(checkpoint, this.now());
+    checks.forgetBase(repositoryId);
     this.log(`${repo.name}: brought in ${repo.base_branch} at ${merge.base.slice(0, 12)}`);
     // What came in may need installing before the checks can run.
     const changed = await this.deps.git
@@ -827,7 +814,85 @@ export class ExecutionEngine {
     if (changed.some((f) => MANIFEST.test(f))) {
       await this.deps.verifier.prepare(repositoryId, tree, signal);
     }
+
+    // The work passed its checks before the merge. When the merged result
+    // does not, the agent gets to fix it — a resolution that kept both
+    // sides can still break a test either side relied on. Failing that, the
+    // merge is undone: catching up must never leave a build worse off than
+    // it would have been without it (FEA-BUG-34 failed outright on 4 Dec).
+    const failing = async () =>
+      (await checks.verify(repositoryId, worktrees, signal))
+        .filter((r) => r.outcome === 'failed' && !r.optional)
+        .map((result) => ({ repositoryName: repo.name, result }));
+    let failures = await failing();
+    for (let attempt = 1; failures.length > 0 && attempt <= MERGE_REPAIRS; attempt += 1) {
+      if (signal.aborted) return 'cancelled';
+      await this.stage(
+        checkpoint,
+        'implementing',
+        `Fixing the checks after bringing in ${repo.base_branch} in ${repo.name} (attempt ${attempt} of ${MERGE_REPAIRS})`
+      );
+      const outcome = await this.askAgent(checkpoint, worktrees, units, questionsFile, signal, (ctx) =>
+        buildRepairPrompt(ctx, {
+          failure:
+            `These failed after the latest ${repo.base_branch} was merged into this branch; they ` +
+            `passed before it. Fix how the two fit together, keeping what came from ${repo.base_branch}.\n\n` +
+            failureBrief(failures),
+          attempt,
+          of: MERGE_REPAIRS,
+        })
+      );
+      if (outcome.cancelled || signal.aborted) return 'cancelled';
+      await this.commitUnit(checkpoint, worktrees, units[units.length - 1] ?? execution.snapshot);
+      failures = await failing();
+    }
+    if (failures.length > 0) {
+      this.log(
+        `${repo.name}: the checks still failed after bringing in ${repo.base_branch} ` +
+          `(${failures.map((f) => f.result.name).join(', ')}); undoing the merge and handing over as built`
+      );
+      await this.deps.git.resetTo(tree, before);
+      row.baseCommit = builtOn;
+      row.headCommit = before;
+      delete row.error;
+      this.deps.store.save(checkpoint, this.now());
+      checks.forgetBase(repositoryId);
+      if (changed.some((f) => MANIFEST.test(f))) {
+        await this.deps.verifier.prepare(repositoryId, tree, signal);
+      }
+    }
     return 'moved';
+  }
+
+  /** One run of the agent on this execution's checkouts, with the brief `prompt` writes. */
+  private async askAgent(
+    checkpoint: ExecutionCheckpoint,
+    worktrees: Record<string, string>,
+    units: Snapshot[],
+    questionsFile: string,
+    signal: AbortSignal,
+    prompt: (ctx: Parameters<typeof buildPrompt>[0]) => string
+  ) {
+    const { execution } = checkpoint;
+    const planningMcp = this.deps.credentials?.agentMcp() ?? null;
+    const guidance = readGuidance(this.deps.layout.root);
+    return this.deps.agent.run({
+      kind: this.deps.agentKind,
+      ...(this.deps.agentModel ? { model: this.deps.agentModel } : {}),
+      prompt: prompt({
+        execution,
+        worktrees,
+        questionsFile,
+        unit: units[units.length - 1] ?? execution.snapshot,
+        planningContext: Boolean(planningMcp),
+        ...(guidance ? { guidance } : {}),
+      }),
+      cwd: this.deps.layout.executionDir(execution.tenant_id, execution.id),
+      agentDir: this.deps.layout.agentDir(execution.tenant_id, execution.id),
+      questionsFile,
+      ...(planningMcp ? { mcp: { url: planningMcp.url, token: planningMcp.token } } : {}),
+      signal,
+    });
   }
 
   /**

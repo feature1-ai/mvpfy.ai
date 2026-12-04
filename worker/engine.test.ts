@@ -191,6 +191,37 @@ describe('catching up with the base before handing over', () => {
     expect(h.prs.creates).toHaveLength(1);
   });
 
+  it('lets the agent fix checks the merge broke', async () => {
+    const { checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    h.git.latestBase = 'e'.repeat(40);
+    h.git.onMerge = () => h.runner.when(/npm test/, { code: 1, stderr: 'merged badly' }, { times: 1, cwd: /repos/ });
+    const ending = await h.engine.run(checkpoint, never);
+    expect(ending).toBe('ready_for_testing');
+    expect(h.agent.runs).toHaveLength(2);
+    expect(h.agent.runs[1].prompt).toMatch(/failed after the latest main was merged/);
+    expect(h.git.resets).toEqual([]);
+    expect(checkpoint.repositories.find((r) => r.repositoryId === IDS.repoApi)?.baseCommit).toBe('e'.repeat(40));
+  });
+
+  it('undoes the merge and hands over as built when the checks stay broken', async () => {
+    const { checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    h.git.latestBase = 'e'.repeat(40);
+    let merged = false;
+    h.git.onMerge = () => {
+      merged = true;
+      h.runner.when(/npm test/, { code: 1, stderr: 'merged badly' }, { times: 3, cwd: /repos/ });
+    };
+    const ending = await h.engine.run(checkpoint, never);
+    expect(merged).toBe(true);
+    expect(ending).toBe('ready_for_testing');
+    expect(h.agent.runs).toHaveLength(3);
+    expect(h.git.resets).toHaveLength(1);
+    expect(checkpoint.repositories.find((r) => r.repositoryId === IDS.repoApi)?.baseCommit).toBe(h.git.base);
+    expect(h.prs.creates).toHaveLength(1);
+  });
+
   it('leaves a repository the build did not change alone', async () => {
     const { checkpoint } = await start(standaloneStoryExecution());
     h.git.latestBase = 'e'.repeat(40);

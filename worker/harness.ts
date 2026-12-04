@@ -138,6 +138,16 @@ export class FakeGit {
   mergedFiles: string[] = [];
   catchUps: string[] = [];
   aborted: string[] = [];
+  /** Called when a catch-up merge lands, for a test to change what the checks then say. */
+  onMerge?: () => void;
+  resets: Array<{ id: string; ref: string }> = [];
+
+  async resetTo(dir: string, ref: string): Promise<void> {
+    const id = this.idOf(dir);
+    this.resets.push({ id, ref });
+    if (ref === this.base) this.heads.delete(id);
+    else this.heads.set(id, ref);
+  }
 
   async catchUp(_tenantId: string, _repo: ExecutionRepository, dir: string) {
     const id = this.idOf(dir);
@@ -149,6 +159,7 @@ export class FakeGit {
     const conflicts = this.conflictsIn.get(id);
     if (conflicts) return { base, outcome: 'conflicts' as const, conflicts };
     this.heads.set(id, SHA('d'));
+    this.onMerge?.();
     return { base, outcome: 'merged' as const, conflicts: [] };
   }
 

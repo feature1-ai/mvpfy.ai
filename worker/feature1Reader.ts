@@ -28,6 +28,11 @@ export interface PulledStory {
   acceptanceCriteria: AcceptanceCriterion[];
   dependencies: unknown[];
   revision: string | null;
+  /**
+   * What reviewers asked for when they sent it back: their comments and the
+   * reasons criteria were reopened, oldest first. Absent when there are none.
+   */
+  feedback?: string[];
 }
 
 /** What a person can ask to have built, by the type part of its code. */

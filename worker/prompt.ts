@@ -55,6 +55,25 @@ function criteriaBlock(criteria: AcceptanceCriterion[] | undefined): string {
   return lines.map((ac) => `  • ${ac.id ? `[${ac.id}] ` : ''}${ac.text}`).join('\n');
 }
 
+/**
+ * What the reviewer asked for when this was sent back. Empty for a first
+ * build. Points may already be done in the code the checkout starts from
+ * (an earlier build's open pull request is continued), so each is checked
+ * against the code rather than redone.
+ */
+export function feedbackBlock(feedback: string[] | undefined): string[] {
+  const items = (feedback ?? []).map((f) => f.trim()).filter(Boolean);
+  if (items.length === 0) return [];
+  return [
+    'This was sent back after review. Address every point below; it is part of the brief.',
+    'The checkout may already hold an earlier attempt at it: build on that work rather than',
+    'starting over, and check each point against the code before changing anything.',
+    'Oldest first:',
+    ...items.map((f) => `  • ${f.replace(/\n+/g, '\n    ')}`),
+    '',
+  ];
+}
+
 function worktreeBlock(ctx: PromptContext): string {
   return ctx.execution.repositories
     .map((repo) => {
@@ -217,6 +236,7 @@ export function buildPrompt(ctx: PromptContext): string {
       'It is done when:',
       criteriaBlock(unit.acceptanceCriteria),
       '',
+      ...feedbackBlock(unit.feedback),
       'Build exactly this. There is no feature document to write and none to go and read:',
       'what is above is the agreed scope in full.',
       '',
@@ -242,6 +262,7 @@ export function buildPrompt(ctx: PromptContext): string {
     'This story is done when:',
     criteriaBlock(unit.acceptanceCriteria),
     '',
+    ...feedbackBlock(unit.feedback),
     'Build this story and nothing else. The other stories of this feature are other runs,',
     'and work done here that belongs to them makes the review harder rather than easier.',
     'Write tests for what you build.',

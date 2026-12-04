@@ -99,6 +99,55 @@ export class PullRequests {
     return res.code === 0;
   }
 
+  /**
+   * The open pull request an earlier build opened for this item, if any: a
+   * runner branch (`mvpfy/…`) whose title starts with the item's code, the
+   * way the engine titles them. The newest when there is more than one.
+   */
+  async openForItem(
+    cwd: string,
+    owner: string,
+    name: string,
+    code: string
+  ): Promise<{ url: string; number: number; headBranch: string } | null> {
+    const wanted = code.trim();
+    if (!/^[A-Za-z0-9]+(-[A-Za-z0-9]+)*-\d+$/.test(wanted)) return null;
+    const res = await this.gh(
+      cwd,
+      `pr list --repo ${posixQuote(`${owner}/${name}`)} --state open ` +
+        `--search ${posixQuote(`${wanted} in:title`)} --limit 20 --json number,url,title,headRefName`
+    );
+    if (res.code !== 0) return null;
+    let rows: Array<Record<string, unknown>>;
+    try {
+      rows = JSON.parse(res.stdout.trim() || '[]');
+    } catch {
+      return null;
+    }
+    const mine = rows
+      .filter((r) => {
+        const title = String(r.title ?? '');
+        return (
+          (title === wanted || title.startsWith(`${wanted} `)) &&
+          String(r.headRefName ?? '').startsWith('mvpfy/') &&
+          /^https:\/\/github\.com\//.test(String(r.url ?? ''))
+        );
+      })
+      .sort((a, b) => Number(b.number) - Number(a.number));
+    const row = mine[0];
+    if (!row || !Number.isFinite(Number(row.number))) return null;
+    return { url: String(row.url), number: Number(row.number), headBranch: String(row.headRefName) };
+  }
+
+  /** Close a pull request with a comment saying why. */
+  async close(cwd: string, owner: string, name: string, number: number, comment: string): Promise<boolean> {
+    const res = await this.gh(
+      cwd,
+      `pr close ${number} --repo ${posixQuote(`${owner}/${name}`)} --comment ${posixQuote(comment.slice(0, 60_000))}`
+    );
+    return res.code === 0;
+  }
+
   async findExisting(target: PullRequestTarget): Promise<PullRequestRecord | null> {
     const res = await this.gh(
       target.worktree,

@@ -85,6 +85,56 @@ function criteria(value: unknown): AcceptanceCriterion[] {
 const digest = (value: unknown) =>
   crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
 
+/** The runner's own notes on an item: never read back as feedback. */
+const RUNNER_NOTE = /^mvpfy runner\b/i;
+const FEEDBACK_ITEMS = 6;
+const FEEDBACK_ITEM_CHARS = 2_000;
+
+/**
+ * What reviewers asked for, for the brief: the latest people's comments on
+ * the item (the runner's own left out), the reasons criteria were reopened,
+ * and a "changes requested" review note when Feature1 gives one. Oldest
+ * first, each once, each with its date when it has one.
+ *
+ * Without this a build sent back after review saw only the criteria that
+ * produced the miss, and made it again.
+ */
+export function reviewFeedback(
+  history: unknown,
+  criteria: AcceptanceCriterion[],
+  review: Row | null = null
+): string[] {
+  const out: Array<{ at: string; text: string }> = [];
+  const day = (value: unknown) => (text(value) ? text(value).slice(0, 10) : '');
+  const rows = (Array.isArray(history) ? history : []).map(row);
+  for (const r of rows) {
+    const reason = text(r.reason);
+    if (text(r.action) !== 'comment' || !reason || RUNNER_NOTE.test(reason)) continue;
+    out.push({ at: text(r.created_at), text: day(r.created_at) ? `${day(r.created_at)}: ${reason}` : reason });
+  }
+  for (const c of criteria) {
+    const ac = row(c);
+    const reason = text(ac.reopenReason);
+    if (!reason) continue;
+    const name = text(ac.id) || text(ac.title) || 'a criterion';
+    out.push({ at: '', text: `Reopened ${name}: ${reason}` });
+  }
+  const state = text(review?.state) || text(review?.reviewState) || text(review?.review_state);
+  const note = text(review?.note) || text(review?.reviewNote) || text(review?.review_note);
+  if (state === 'changes_requested' && note) out.push({ at: '~', text: `Changes requested: ${note}` });
+
+  // By character, not locale: '~' (the review note) sorts after any date, '' before.
+  out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const seen = new Set<string>();
+  const unique = out.filter((f) => {
+    const key = f.text.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return unique.slice(-FEEDBACK_ITEMS).map((f) => f.text.slice(0, FEEDBACK_ITEM_CHARS));
+}
+
 /** One section of the text `get_feature` writes, by its heading. */
 export function sectionOf(markdown: string, heading: string): string {
   const lines = markdown.split('\n');
@@ -237,6 +287,24 @@ export class Feature1McpReader {
     };
   }
 
+  /**
+   * Reviewers' feedback onto a story or bug. Best effort: an item Feature1
+   * cannot give the history of is still built, from its criteria alone.
+   */
+  private async addFeedback(mcp: Feature1Mcp, story: PulledStory, detail: Row): Promise<void> {
+    if (!story.code && !story.id) return;
+    let history: unknown = [];
+    try {
+      const context = await mcp.call('get_story_change_context', { session_id: story.code ?? story.id });
+      history = context.structured?.history;
+    } catch (error) {
+      if (error instanceof Feature1LoginError) throw error;
+    }
+    const review = detail.review && typeof detail.review === 'object' ? row(detail.review) : null;
+    const feedback = reviewFeedback(history, story.acceptanceCriteria, review);
+    if (feedback.length) story.feedback = feedback;
+  }
+
   async pullWork(mcpUrl: string, token: string, reference: string): Promise<PulledFeature> {
     const ref = reference.trim();
     if (!ref) throw new Feature1ReadError('A feature code or id is needed');
@@ -291,6 +359,7 @@ export class Feature1McpReader {
       const detail = await mcp.call('get_user_story', { session_id: listedStory.id });
       const story = this.story(detail.structured ?? {}, listedStory.id);
       if (!story.code && listedStory.code) story.code = listedStory.code;
+      await this.addFeedback(mcp, story, detail.structured ?? {});
       stories.push(story);
     }
 
@@ -332,6 +401,7 @@ export class Feature1McpReader {
         `"${story.title}" is ${story.status.replace(/_/g, ' ')}. There is nothing left to build.`
       );
     }
+    await this.addFeedback(mcp, story, detail);
     return {
       kind,
       id: story.id,

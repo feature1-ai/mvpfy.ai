@@ -100,6 +100,55 @@ describe('a standalone story', () => {
     expect(h.agent.runs).toHaveLength(1);
     expect(h.agent.runs[0].prompt).toContain('An Export button appears on the invoices screen');
     expect(h.agent.runs[0].prompt).toMatch(/There is no feature document to write/);
+    // A first build has nothing sent back, and starts from the base.
+    expect(h.agent.runs[0].prompt).not.toMatch(/sent back after review/);
+    expect(h.git.startPoints).toEqual([h.git.base]);
+    expect(h.prs.closed).toEqual([]);
+  });
+});
+
+describe('a story sent back after review', () => {
+  it('puts what the reviewer asked for in the brief', async () => {
+    const execution = standaloneStoryExecution();
+    execution.snapshot.feedback = ['2026-12-04: Assert that the publish flags stay false'];
+    const { checkpoint } = await start(execution);
+    agentChanges(h, IDS.repoApi);
+    await h.engine.run(checkpoint, never);
+    const prompt = h.agent.runs[0].prompt;
+    expect(prompt).toMatch(/This was sent back after review\. Address every point below/);
+    expect(prompt).toContain('• 2026-12-04: Assert that the publish flags stay false');
+  });
+
+  it('starts from the earlier open pull request, then closes it in favour of the new one', async () => {
+    const earlier = 'mvpfy/0a3d6f4c-662f-4aeb-b497-fded7fa6b473';
+    h.prs.earlier.set('acme/api#US-09', {
+      url: 'https://github.com/acme/api/pull/76',
+      number: 76,
+      headBranch: earlier,
+    });
+    h.git.remoteBranches.set(earlier, 'c'.repeat(40));
+    const { checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    const ending = await h.engine.run(checkpoint, never);
+    expect(ending).toBe('ready_for_testing');
+    expect(h.git.startPoints).toEqual(['c'.repeat(40)]);
+    expect(h.prs.creates).toHaveLength(1);
+    expect(h.prs.closed).toEqual([
+      { number: 76, comment: expect.stringMatching(/^Superseded by https:\/\/github\.com\/acme\/.*\/pull\/\d+/) },
+    ]);
+  });
+
+  it('starts from the base when the earlier branch is gone', async () => {
+    h.prs.earlier.set('acme/api#US-09', {
+      url: 'https://github.com/acme/api/pull/76',
+      number: 76,
+      headBranch: 'mvpfy/gone',
+    });
+    const { checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    await h.engine.run(checkpoint, never);
+    expect(h.git.startPoints).toEqual([h.git.base]);
+    expect(h.prs.closed).toEqual([]);
   });
 });
 

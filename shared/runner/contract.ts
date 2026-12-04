@@ -69,6 +69,8 @@ export interface Snapshot {
   stories?: Snapshot[];
   /** Free text the person typed when queueing. */
   instructions?: string;
+  /** Reviewers' comments and reopen reasons from when it was sent back, oldest first. */
+  feedback?: string[];
   /** sha256 of the snapshot. Re-checked by the server before Testing. */
   digest: string;
   revision?: string | null;

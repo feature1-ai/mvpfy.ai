@@ -124,13 +124,32 @@ export class FakeGit {
   async originUrl(dir: string): Promise<string> {
     return `https://github.com/acme/${this.idOf(dir).slice(0, 8)}.git`;
   }
+
+  /** Remote branches and the commit each is on, as a test sets them. */
+  remoteBranches = new Map<string, string>();
+
+  async remoteBranchCommit(_tenantId: string, _repo: ExecutionRepository, branch: string) {
+    return this.remoteBranches.get(branch) ?? null;
+  }
 }
 
 export class FakePullRequests {
   open = new Map<string, PullRequestRecord>();
   creates: string[] = [];
   failCreateFor = new Set<string>();
+  /** Earlier builds' open pull requests, by `owner/name#CODE`. */
+  earlier = new Map<string, { url: string; number: number; headBranch: string }>();
+  closed: Array<{ number: number; comment: string }> = [];
   private number = 100;
+
+  async openForItem(_cwd: string, owner: string, name: string, code: string) {
+    return this.earlier.get(`${owner}/${name}#${code}`) ?? null;
+  }
+
+  async close(_cwd: string, _owner: string, _name: string, number: number, comment: string) {
+    this.closed.push({ number, comment });
+    return true;
+  }
 
   private key(t: { owner: string; name: string; headBranch: string }): string {
     return `${t.owner}/${t.name}#${t.headBranch}`;

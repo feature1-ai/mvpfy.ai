@@ -28,6 +28,13 @@ export interface RepositoryCheckpoint {
   /** The pull request, recorded the moment it exists. */
   pullRequestUrl: string | null;
   /**
+   * An earlier build's pull request for the same item that was still open
+   * when this one started: the branch starts from its head, so the work it
+   * holds is kept, and it is closed once this build's pull request is open.
+   * Null when there was none; absent until looked for.
+   */
+  continues?: { url: string; number: number; branch: string; commit: string; closed?: boolean } | null;
+  /**
    * Everything that ran here, pass or fail, with the reason a check could
    * not run. Richer than what Feature1 accepts — it only takes passing
    * commands — and it is what the pull request body is written from.

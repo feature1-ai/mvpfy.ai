@@ -1,3 +1,4 @@
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   Execution,
@@ -17,7 +18,7 @@ import {
 import { Feature1Transport, withRetry } from './transport';
 import { ExecutionCheckpoint, ExecutionStore, RepositoryCheckpoint } from './store';
 import { Layout, executionBranch } from './layout';
-import { Git, GitError } from './git';
+import { Git, GitError, parseGitHubRepo } from './git';
 import { Verifier, VerificationResult, canReport } from './verify';
 import { PullRequests, pullRequestBody } from './prs';
 import { AgentKind, AgentRunner } from './agentRun';
@@ -272,11 +273,18 @@ export class ExecutionEngine {
         // made an untouched branch look changed and sent Feature1 a base the
         // work was never built on.
         row.baseCommit ??= await this.deps.git.baseCommit(execution.tenant_id, authorised);
+        // An item sent back after review: its last pull request is still
+        // open. Start from that work rather than from nothing, so the build
+        // fixes what the review asked for instead of redoing it all.
+        if (row.continues === undefined) {
+          row.continues = await this.earlierPullRequest(execution, authorised);
+          this.deps.store.save(checkpoint, this.now());
+        }
         worktrees[repo.id] = await this.deps.git.prepareWorktree(
           execution.tenant_id,
           execution.id,
           authorised,
-          row.baseCommit
+          row.continues?.commit ?? row.baseCommit
         );
         row.prepared = true;
       } catch (error) {
@@ -800,6 +808,7 @@ export class ExecutionEngine {
       row.pullRequestUrl = pr.url;
       row.outcome = 'pr_created';
       this.deps.store.save(checkpoint, this.now());
+      await this.closeEarlierPullRequest(checkpoint, row, github, pr.url);
       return this.reportRepository(checkpoint, row, verification, [pr.url]);
     } catch (error) {
       if (error instanceof StaleAttemptError) throw error;
@@ -808,6 +817,59 @@ export class ExecutionEngine {
       );
       this.deps.store.save(checkpoint, this.now());
       return `${repo.name}: ${row.error}.`;
+    }
+  }
+
+  /**
+   * The open pull request an earlier build opened for this item in this
+   * repository, with the commit its branch is on. Null when there is none,
+   * or when it cannot be told: a build then starts from the base as always.
+   */
+  private async earlierPullRequest(
+    execution: Execution,
+    repo: ReturnType<typeof authorisedRepository>
+  ): Promise<RepositoryCheckpoint['continues']> {
+    const code = execution.snapshot.code;
+    const github = parseGitHubRepo(repo.url);
+    if (!code || !github) return null;
+    try {
+      const open = await this.deps.pullRequests.openForItem(os.tmpdir(), github.owner, github.name, code);
+      if (!open || open.headBranch === executionBranch(execution.id)) return null;
+      const commit = await this.deps.git.remoteBranchCommit(execution.tenant_id, repo, open.headBranch);
+      if (!commit) return null;
+      this.deps.log?.(`${repo.name}: continuing from ${open.url} (${open.headBranch})`);
+      return { url: open.url, number: open.number, branch: open.headBranch, commit };
+    } catch (error) {
+      this.deps.log?.(`${repo.name}: could not look for an earlier pull request: ${(error as Error).message}`);
+      return null;
+    }
+  }
+
+  /** The earlier pull request this build continued is replaced by the new one: close it, saying so. */
+  private async closeEarlierPullRequest(
+    checkpoint: ExecutionCheckpoint,
+    row: RepositoryCheckpoint,
+    github: { owner: string; name: string },
+    newUrl: string
+  ): Promise<void> {
+    const earlier = row.continues;
+    if (!earlier || earlier.closed || earlier.url === newUrl) return;
+    try {
+      const closed = await this.deps.pullRequests.close(
+        os.tmpdir(),
+        github.owner,
+        github.name,
+        earlier.number,
+        `Superseded by ${newUrl}: the next build of this item started from this branch, kept its work and continues there.`
+      );
+      if (closed) {
+        earlier.closed = true;
+        this.deps.store.save(checkpoint, this.now());
+      } else {
+        this.deps.log?.(`could not close the earlier pull request ${earlier.url}; close it by hand`);
+      }
+    } catch (error) {
+      this.deps.log?.(`could not close the earlier pull request ${earlier.url}: ${(error as Error).message}`);
     }
   }
 

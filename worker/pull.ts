@@ -34,6 +34,7 @@ function storySnapshot(
     taskGoal: null,
     dependencies: story.dependencies,
     revision: story.revision,
+    ...(story.feedback?.length ? { feedback: story.feedback } : {}),
   };
   return { ...snapshot, digest: digestOf(snapshot) };
 }

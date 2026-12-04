@@ -418,6 +418,24 @@ export class Git {
     }
   }
 
+  /** The commit a branch on the remote is on, as last fetched; null when there is no such branch. */
+  async remoteBranchCommit(
+    tenantId: string,
+    repo: ExecutionRepository,
+    branch: string
+  ): Promise<string | null> {
+    if (!validRef(branch)) return null;
+    const clone = await this.ensureClone(tenantId, repo);
+    try {
+      const sha = (
+        await this.git(clone, `rev-parse --verify --quiet ${posixQuote(`refs/remotes/origin/${branch}`)}`)
+      ).trim();
+      return /^[0-9a-f]{40}$/i.test(sha) ? sha : null;
+    } catch {
+      return null;
+    }
+  }
+
   async hasBranch(dir: string, branch: string): Promise<boolean> {
     try {
       await this.git(dir, `rev-parse --verify ${posixQuote(`refs/heads/${branch}`)}`);

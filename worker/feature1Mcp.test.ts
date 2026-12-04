@@ -2,7 +2,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Feature1McpReader, MCP_ACCESS_FILE, sectionOf, storiesIn } from './feature1Mcp';
+import {
+  Feature1McpReader,
+  MCP_ACCESS_FILE,
+  reviewFeedback,
+  sectionOf,
+  storiesIn,
+} from './feature1Mcp';
 import { Feature1ConnectionStore, readerFor } from './feature1Connection';
 import { Feature1Reader } from './feature1Reader';
 import { feature1Step } from './setup';
@@ -158,8 +164,15 @@ describe('pulling work through MCP', () => {
       acceptanceCriteria: [{ text: 'It pauses' }, { text: 'It says so' }],
     });
     expect(pulled.stories[0]?.revision).toMatch(/^[0-9a-f]{16}$/);
-    expect(calls.map((c) => c.name)).toEqual(['list_features', 'get_feature', 'get_user_story']);
+    // The story's history is read too, for anything a reviewer sent back.
+    expect(calls.map((c) => c.name)).toEqual([
+      'list_features',
+      'get_feature',
+      'get_user_story',
+      'get_story_change_context',
+    ]);
     expect(calls[2]?.args).toEqual({ session_id: S1 });
+    expect(pulled.stories[0]?.feedback).toBeUndefined();
   });
 
   it('refuses a draft feature, and a finished story', async () => {
@@ -225,6 +238,48 @@ describe('pulling work through MCP', () => {
       standalone_only: false,
       limit: 20,
     });
+  });
+
+  it('brings what a reviewer sent back into the bug it pulls', async () => {
+    const calls: Call[] = [];
+    const reader = new Feature1McpReader(
+      fakeMcp(calls, {
+        get_user_story: () => {
+          const s = story(S1, 'ACME-BUG-3', 'criterion_implementing');
+          s.structuredContent.acceptance_criteria = [
+            { id: 'AC003', description: 'Persisted flags stay false', reopenReason: 'Assert the flags' } as never,
+          ];
+          return s;
+        },
+        get_story_change_context: () => ({
+          content: [],
+          structuredContent: {
+            revision: 'r1',
+            history: [
+              { action: 'comment', reason: 'Review: the test never checks the flags', created_at: '2026-12-02T19:52:29Z' },
+              { action: 'comment', reason: 'mvpfy runner · build f99 built and checked this.', created_at: '2026-12-04T03:32:45Z' },
+            ],
+          },
+        }),
+      })
+    );
+    const bug = await reader.pullWork(MCP, 'f1mcp_access', 'ACME-BUG-3');
+    expect(bug.stories[0]?.feedback).toEqual([
+      'Reopened AC003: Assert the flags',
+      '2026-12-02: Review: the test never checks the flags',
+    ]);
+    expect(calls.find((c) => c.name === 'get_story_change_context')?.args).toEqual({
+      session_id: 'ACME-BUG-3',
+    });
+  });
+
+  it('still pulls an item whose history cannot be read', async () => {
+    const reader = new Feature1McpReader(
+      fakeMcp([], { get_user_story: () => story(S1, 'ACME-BUG-3', 'open') })
+    );
+    const bug = await reader.pullWork(MCP, 'f1mcp_access', 'ACME-BUG-3');
+    expect(bug.stories[0]?.id).toBe(S1);
+    expect(bug.stories[0]?.feedback).toBeUndefined();
   });
 
   it('treats a failure a tool only reports in its text as a failure', async () => {
@@ -329,5 +384,41 @@ describe('a runner connected from the web app', () => {
     // Without the host's access there is no connection to use.
     fs.rmSync(path.join(dir, MCP_ACCESS_FILE));
     expect(connections.load()).toBeNull();
+  });
+});
+
+describe('what a reviewer sent back, for the brief', () => {
+  it('keeps people’s comments and reopen reasons, oldest first, and leaves the runner’s own notes out', () => {
+    expect(
+      reviewFeedback(
+        [
+          { action: 'comment', reason: 'Second', created_at: '2026-12-03T10:00:00Z' },
+          { action: 'comment', reason: 'mvpfy runner · build 1 stopped.', created_at: '2026-12-03T11:00:00Z' },
+          { action: 'update', reason: 'Renamed', created_at: '2026-12-03T12:00:00Z' },
+          { action: 'comment', reason: 'First', created_at: '2026-12-01T10:00:00Z' },
+        ],
+        [{ id: 'AC002', description: 'x', reopenReason: 'No test for two failures' }]
+      )
+    ).toEqual(['Reopened AC002: No test for two failures', '2026-12-01: First', '2026-12-03: Second']);
+  });
+
+  it('says each point once, ends with a changes-requested note, and keeps only the latest few', () => {
+    const many = Array.from({ length: 9 }, (_, i) => ({
+      action: 'comment',
+      reason: `Point ${i}`,
+      created_at: `2026-12-0${i + 1}T00:00:00Z`,
+    }));
+    const out = reviewFeedback(
+      [...many, { action: 'comment', reason: 'Point 8', created_at: '2026-12-09T00:00:00Z' }],
+      [],
+      { review_state: 'changes_requested', review_note: 'Assert the flags' }
+    );
+    expect(out).toHaveLength(6);
+    expect(out.at(-1)).toBe('Changes requested: Assert the flags');
+    expect(out.filter((f) => f.endsWith('Point 8'))).toHaveLength(1);
+  });
+
+  it('has nothing to say about an item nobody sent back', () => {
+    expect(reviewFeedback(undefined, [{ description: 'x' }], { review_state: 'approved', review_note: 'ok' })).toEqual([]);
   });
 });

@@ -196,6 +196,25 @@ describe('pulling work through MCP', () => {
     );
   });
 
+  it('builds a story waiting for review again when a review sent it back', async () => {
+    const reader = new Feature1McpReader(
+      fakeMcp([], {
+        get_user_story: () => story(S2, 'ACME-BUG-23', 'ready_for_completion'),
+        get_story_change_context: () => ({
+          content: [],
+          structuredContent: {
+            revision: 'r1',
+            history: [
+              { action: 'comment', reason: 'Changes requested: say each error once', created_at: '2026-12-04T03:30:00Z' },
+            ],
+          },
+        }),
+      })
+    );
+    const bug = await reader.pullWork(MCP, 'f1mcp_access', 'ACME-BUG-23');
+    expect(bug.stories[0]?.feedback).toEqual(['2026-12-04: Changes requested: say each error once']);
+  });
+
   it('pulls a story and a task on their own', async () => {
     const calls: Call[] = [];
     const reader = new Feature1McpReader(

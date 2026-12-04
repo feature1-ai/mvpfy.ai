@@ -162,6 +162,9 @@ export function storiesIn(
     .filter((s) => s.id);
 }
 
+/** Statuses a story may be sent back from by a review, and then built again. */
+const SENT_BACK_FROM = ['ready_for_completion', 'ready_for_testing'];
+
 export class Feature1Mcp {
   private next = 1;
 
@@ -396,12 +399,16 @@ export class Feature1McpReader {
     const detail = found.structured ?? {};
     const story = this.story(detail, '');
     if (!story.id) throw new Feature1ReadError(`Feature1 has no ${kind} with the code ${code}`);
-    if (STORY_FINISHED.includes(story.status)) {
+    await this.addFeedback(mcp, story, detail);
+    // Built and waiting for review or testing — unless a person sent it back.
+    // A changes-requested review leaves the status where it was, so asked for
+    // by name with review feedback on it, it is work to do, not work done.
+    const sentBack = SENT_BACK_FROM.includes(story.status) && Boolean(story.feedback?.length);
+    if (STORY_FINISHED.includes(story.status) && !sentBack) {
       throw new Feature1ReadError(
         `"${story.title}" is ${story.status.replace(/_/g, ' ')}. There is nothing left to build.`
       );
     }
-    await this.addFeedback(mcp, story, detail);
     return {
       kind,
       id: story.id,

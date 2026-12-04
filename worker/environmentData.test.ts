@@ -7,6 +7,7 @@ import {
   EnvironmentData,
   databaseOf,
   databaseUrl,
+  dataVariables,
   environmentDataFrom,
   migrationsOf,
   servicesOf,
@@ -113,5 +114,29 @@ describe("the environment's data", () => {
     expect(override).toContain('MVPFY_DEMO_EMAIL: ""');
     expect(override).toContain('MVPFY_DATA: "connected"');
     expect(override).toContain('- "host.docker.internal:192.168.65.2"');
+  });
+
+  it('tells each variable the recipe names what its name says, not always the URL', () => {
+    const vars = dataVariables(local, 'pw', '', [
+      'DATABASE_URL',
+      'DB_HOST',
+      'DB_PORT',
+      'DB_USER',
+      'DB_PASSWORD',
+      'DB_NAME',
+      'PGDATABASE',
+      'READ_URL',
+    ]);
+    const url = 'postgresql://abdul:pw@host.docker.internal:5432/feature1_dev';
+    expect(vars).toMatchObject({
+      DATABASE_URL: url,
+      DB_HOST: 'host.docker.internal',
+      DB_PORT: '5432',
+      DB_USER: 'abdul',
+      DB_PASSWORD: 'pw',
+      DB_NAME: 'feature1_dev',
+      PGDATABASE: 'feature1_dev',
+      READ_URL: url,
+    });
   });
 });

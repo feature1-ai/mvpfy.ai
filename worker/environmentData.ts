@@ -202,7 +202,15 @@ export function dataVariables(
     if (uses(name)) out[name] = url;
   }
   if (data.ssl && uses('DB_SSL')) out.DB_SSL = 'true';
-  for (const name of named) out[name] = url;
+  // A named variable is told what its name says it holds: DB_HOST the host,
+  // PGPORT the port. Only a name that is not one of the parts gets the URL.
+  // Giving every name the URL left DB_HOST=postgresql://… for an app that
+  // connects from its parts.
+  const partOf = (name: string): string | undefined => {
+    const m = name.match(/(?:^|_|^PG)(HOST|PORT|NAME|DATABASE|USER|USERNAME|PASSWORD)$/);
+    return m?.[1] ? parts[m[1]] : undefined;
+  };
+  for (const name of named) out[name] = partOf(name) ?? url;
   for (const match of recipeText.matchAll(/\b(MVPFY_DEMO_[A-Z0-9_]+)\b/g)) {
     if (match[1]) out[match[1]] = '';
   }

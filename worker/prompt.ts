@@ -306,6 +306,46 @@ export function buildRepairPrompt(
 }
 
 /**
+ * The brief for bringing the latest base branch into a finished build.
+ *
+ * The worker has started the merge and stopped on conflicts. The agent's
+ * whole job is to resolve them so both sides' intent survives: this build's
+ * work, and what other people merged while it ran. The worker finishes the
+ * merge and runs the checks afterwards.
+ */
+export function buildMergePrompt(
+  ctx: PromptContext,
+  merge: { repositoryName: string; baseBranch: string; worktree: string; conflicts: string[] }
+): string {
+  const shown = merge.conflicts.slice(0, 40).map((f) => `  • ${f}`);
+  const more = merge.conflicts.length > 40 ? [`  • and ${merge.conflicts.length - 40} more`] : [];
+  return [
+    `This work is built and its checks passed. Since it started, other changes were merged into`,
+    `${merge.baseBranch}. The worker is merging the latest ${merge.baseBranch} into this branch in`,
+    `${merge.repositoryName} (${merge.worktree}) so the pull request can be merged, and git stopped`,
+    'on conflicts in:',
+    '',
+    ...shown,
+    ...more,
+    '',
+    'Resolve every conflict in those files.',
+    `• Keep both sides. What came from ${merge.baseBranch} is other people's finished work: keep`,
+    '  it, and fit this branch\'s change around it. Do not drop either side to make a conflict go',
+    '  away. Where both changed the same lines, write the version that does what both meant.',
+    '• Leave no conflict markers (<<<<<<<, =======, >>>>>>>) anywhere.',
+    '• Change nothing else beyond what the merged code needs to work together (an import, a',
+    '  renamed call). This is not the time for the original work again.',
+    '• Do not commit, do not abort the merge, and do not switch branches: the worker finishes',
+    '  the merge and runs the checks on the result.',
+    '• Run the tests nearest the files you resolved if you can.',
+    '',
+    'The original brief follows, for what this branch was for.',
+    '',
+    buildPrompt(ctx),
+  ].join('\n');
+}
+
+/**
  * The commit message for one unit of work.
  *
  * Carries the code so a reviewer can tell this work from the rest of the

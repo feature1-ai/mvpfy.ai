@@ -57,6 +57,11 @@ export class RepositoryChecks {
     return before ? judgedAgainstBase(results, before) : results;
   }
 
+  /** The base moved (the build caught up with it): what was learned about the old one no longer applies. */
+  forgetBase(repositoryId: string): void {
+    this.onBase.delete(repositoryId);
+  }
+
   async verify(
     repositoryId: string,
     worktrees: Record<string, string>,

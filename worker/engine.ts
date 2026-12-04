@@ -24,7 +24,13 @@ import { PullRequests, pullRequestBody } from './prs';
 import { AgentKind, AgentRunner } from './agentRun';
 import { Redactor } from './redact';
 import { CredentialSession } from './credentials';
-import { buildPrompt, buildRepairPrompt, commitMessageFor, criterionText } from './prompt';
+import {
+  buildMergePrompt,
+  buildPrompt,
+  buildRepairPrompt,
+  commitMessageFor,
+  criterionText,
+} from './prompt';
 import { readGuidance } from './guidance';
 import { requestedLinkSettings } from './linkSettings';
 import { RepositoryChecks, failureBrief, failureSummary } from './checks';
@@ -86,6 +92,10 @@ export interface EngineDeps {
 export const DEFAULT_UNIT_ATTEMPTS = 3;
 
 /** How a story is named to a person: its code and its title. */
+/** Files whose change means dependencies have to be installed again. */
+const MANIFEST =
+  /(^|\/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.txt|pyproject\.toml|poetry\.lock|Pipfile\.lock|go\.(mod|sum)|Gemfile(\.lock)?|composer\.(json|lock)|Cargo\.(toml|lock))$/;
+
 function unitLabel(unit: Snapshot): string {
   return `${unit.code ?? unit.id} — ${unit.title ?? 'work'}`;
 }
@@ -358,6 +368,17 @@ export class ExecutionEngine {
         `${unitLabel(built.unit)}: its checks were still failing after ${tries}. ${why}` +
           'The work so far is kept for a retry; no pull request was opened.'
       );
+    }
+
+    // -- catch up -----------------------------------------------------------
+    // The base has usually moved while this built. Bring it in now, so the
+    // pull request is mergeable when it opens and the checks below run on
+    // what would actually land.
+    for (const repositoryId of Object.keys(worktrees)) {
+      if (signal.aborted) return this.finish(checkpoint, 'cancelled', 'Cancelled part-way');
+      const caught = await this.catchUp(checkpoint, repositoryId, worktrees, units, questionsFile, signal);
+      if (caught === 'cancelled') return this.finish(checkpoint, 'cancelled', 'Cancelled part-way');
+      if (caught === 'moved') checks.forgetBase(repositoryId);
     }
 
     // -- verify -------------------------------------------------------------
@@ -705,6 +726,111 @@ export class ExecutionEngine {
   }
 
   /**
+   * Merge the latest base branch into one repository's finished branch.
+   *
+   * Only a branch with work on it and not yet pushed: one already pushed is
+   * past the point where its head may change. A clean merge is done by the
+   * worker; a conflicted one is handed to the agent with the files named,
+   * then finished by the worker only when no conflict marker is left. When
+   * it cannot be done the merge is abandoned and the branch handed over as
+   * built — the pull request then says it needs a rebase, as it would have
+   * before — rather than failing work that is otherwise finished.
+   *
+   * 'moved' when the branch now holds a newer base, so the base's checks
+   * have to be asked again.
+   */
+  private async catchUp(
+    checkpoint: ExecutionCheckpoint,
+    repositoryId: string,
+    worktrees: Record<string, string>,
+    units: Snapshot[],
+    questionsFile: string,
+    signal: AbortSignal
+  ): Promise<'unchanged' | 'moved' | 'cancelled'> {
+    const { execution } = checkpoint;
+    const row = this.deps.store.repository(checkpoint, repositoryId);
+    const tree = worktrees[repositoryId];
+    if (!tree || row.reported || row.pushed || row.error || !row.baseCommit) return 'unchanged';
+    if (!(await this.changedSince(tree, row.baseCommit))) return 'unchanged';
+    const repo = authorisedRepository(execution, repositoryId);
+    const before = await this.deps.git.headCommit(tree);
+    let merge: Awaited<ReturnType<Git['catchUp']>>;
+    try {
+      merge = await this.deps.git.catchUp(execution.tenant_id, repo, tree);
+    } catch (error) {
+      this.log(
+        `${repo.name}: could not bring in the latest ${repo.base_branch}, handing over as built: ` +
+          this.deps.redactor.line(
+            error instanceof GitError ? error.failure.message : (error as Error).message
+          )
+      );
+      return 'unchanged';
+    }
+    if (merge.outcome === 'up_to_date') {
+      if (merge.base === row.baseCommit) return 'unchanged';
+      row.baseCommit = merge.base;
+      this.deps.store.save(checkpoint, this.now());
+      return 'moved';
+    }
+    if (merge.outcome === 'conflicts') {
+      await this.stage(
+        checkpoint,
+        'implementing',
+        `Resolving conflicts with the latest ${repo.base_branch} in ${repo.name}`
+      );
+      this.log(`${repo.name}: conflicts with ${repo.base_branch} in ${merge.conflicts.join(', ')}`);
+      const planningMcp = this.deps.credentials?.agentMcp() ?? null;
+      const guidance = readGuidance(this.deps.layout.root);
+      const outcome = await this.deps.agent.run({
+        kind: this.deps.agentKind,
+        ...(this.deps.agentModel ? { model: this.deps.agentModel } : {}),
+        prompt: buildMergePrompt(
+          {
+            execution,
+            worktrees,
+            questionsFile,
+            unit: units[units.length - 1] ?? execution.snapshot,
+            planningContext: Boolean(planningMcp),
+            ...(guidance ? { guidance } : {}),
+          },
+          {
+            repositoryName: repo.name,
+            baseBranch: repo.base_branch,
+            worktree: tree,
+            conflicts: merge.conflicts,
+          }
+        ),
+        cwd: this.deps.layout.executionDir(execution.tenant_id, execution.id),
+        agentDir: this.deps.layout.agentDir(execution.tenant_id, execution.id),
+        questionsFile,
+        ...(planningMcp ? { mcp: { url: planningMcp.url, token: planningMcp.token } } : {}),
+        signal,
+      });
+      if (outcome.cancelled || signal.aborted) return 'cancelled';
+      const done = await this.deps.git.concludeMerge(tree, merge.conflicts, merge.base);
+      if (!done.ok) {
+        this.log(
+          `${repo.name}: conflicts with ${repo.base_branch} were left in ${done.unresolved.join(', ')}; ` +
+            'handing over as built'
+        );
+        return 'unchanged';
+      }
+    }
+    row.baseCommit = merge.base;
+    row.headCommit = await this.deps.git.headCommit(tree);
+    this.deps.store.save(checkpoint, this.now());
+    this.log(`${repo.name}: brought in ${repo.base_branch} at ${merge.base.slice(0, 12)}`);
+    // What came in may need installing before the checks can run.
+    const changed = await this.deps.git
+      .changedBetween(tree, before, row.headCommit)
+      .catch(() => [] as string[]);
+    if (changed.some((f) => MANIFEST.test(f))) {
+      await this.deps.verifier.prepare(repositoryId, tree, signal);
+    }
+    return 'moved';
+  }
+
+  /**
    * Push, open the pull request, and report the repository.
    *
    * Returns a sentence when the repository cannot be handed over, which is
@@ -775,6 +901,12 @@ export class ExecutionEngine {
       }
       row.commits = await this.deps.git.commitsSince(tree, baseCommit);
       row.headCommit = await this.deps.git.headCommit(tree);
+      // Which files this build changed, one per line, for mvpfy cloud: it
+      // keeps two builds that touch the same files from running side by side.
+      const files = await this.deps.git
+        .changedBetween(tree, baseCommit, row.headCommit)
+        .catch(() => [] as string[]);
+      for (const file of files.slice(0, 300)) this.log(`changed: ${repo.name}:${file}`);
 
       this.assertLive(`opening the pull request for ${repo.name}`);
       const origin = await this.deps.git.originUrl(tree);

@@ -152,6 +152,53 @@ describe('a story sent back after review', () => {
   });
 });
 
+describe('catching up with the base before handing over', () => {
+  it('merges the latest base in, and reports the branch against it', async () => {
+    const { checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    h.git.latestBase = 'e'.repeat(40);
+    const ending = await h.engine.run(checkpoint, never);
+    expect(ending).toBe('ready_for_testing');
+    expect(h.git.catchUps).toEqual([IDS.repoApi]);
+    expect(h.agent.runs).toHaveLength(1);
+    expect(checkpoint.repositories.find((r) => r.repositoryId === IDS.repoApi)?.baseCommit).toBe('e'.repeat(40));
+    expect(h.git.pushes).toHaveLength(1);
+  });
+
+  it('hands conflicts to the agent with the files named, then finishes the merge', async () => {
+    const { checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    h.git.latestBase = 'e'.repeat(40);
+    h.git.conflictsIn.set(IDS.repoApi, ['src/views/OutcomeView.vue']);
+    const ending = await h.engine.run(checkpoint, never);
+    expect(ending).toBe('ready_for_testing');
+    expect(h.agent.runs).toHaveLength(2);
+    expect(h.agent.runs[1].prompt).toMatch(/git stopped\non conflicts in:/);
+    expect(h.agent.runs[1].prompt).toContain('• src/views/OutcomeView.vue');
+    expect(checkpoint.repositories.find((r) => r.repositoryId === IDS.repoApi)?.baseCommit).toBe('e'.repeat(40));
+  });
+
+  it('hands over as built when the conflicts are left unresolved', async () => {
+    const { checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    h.git.latestBase = 'e'.repeat(40);
+    h.git.conflictsIn.set(IDS.repoApi, ['a.ts']);
+    h.git.unresolvedIn.add(IDS.repoApi);
+    const ending = await h.engine.run(checkpoint, never);
+    expect(ending).toBe('ready_for_testing');
+    expect(h.git.aborted).toEqual([IDS.repoApi]);
+    expect(checkpoint.repositories.find((r) => r.repositoryId === IDS.repoApi)?.baseCommit).toBe(h.git.base);
+    expect(h.prs.creates).toHaveLength(1);
+  });
+
+  it('leaves a repository the build did not change alone', async () => {
+    const { checkpoint } = await start(standaloneStoryExecution());
+    h.git.latestBase = 'e'.repeat(40);
+    await h.engine.run(checkpoint, never);
+    expect(h.git.catchUps).toEqual([]);
+  });
+});
+
 describe('a standalone task', () => {
   it('gets its steps as instructions, and what the person typed', async () => {
     const { checkpoint } = await start(standaloneTaskExecution());

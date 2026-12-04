@@ -436,6 +436,112 @@ export class Git {
     }
   }
 
+  /**
+   * Bring the base branch as it is now into this build's branch, before it
+   * is handed over.
+   *
+   * A build starts from the base of when it began, and other merges move the
+   * base on while it runs: with two builds at once, the second pull request
+   * to arrive was often unmergeable on arrival. Merging here — not rebasing,
+   * which would rewrite commits a reviewer may already have read on a
+   * continued branch — means the pull request is mergeable when it opens,
+   * and the checks that run next run on what would actually land.
+   *
+   * A conflict leaves the merge in progress, with the files named, for the
+   * agent to resolve and concludeMerge to finish. A merge an earlier attempt
+   * left half-done is abandoned first and made again.
+   */
+  async catchUp(
+    tenantId: string,
+    repo: ExecutionRepository,
+    dir: string
+  ): Promise<{ base: string; outcome: 'up_to_date' | 'merged' | 'conflicts'; conflicts: string[] }> {
+    if (await this.merging(dir)) await this.git(dir, 'merge --abort');
+    const base = await this.baseCommit(tenantId, repo);
+    if (!/^[0-9a-f]{40}$/i.test(base)) throw new Error(`Not a commit: ${base}`);
+    if (await this.contains(dir, base)) return { base, outcome: 'up_to_date', conflicts: [] };
+    try {
+      await this.git(
+        dir,
+        `-c user.name=${posixQuote('mvpfy worker')} -c user.email=${posixQuote('worker@mvpfy.local')} ` +
+          `merge --no-ff --no-edit -m ${posixQuote(`Merge the latest ${repo.base_branch} in`)} ${base}`
+      );
+      return { base, outcome: 'merged', conflicts: [] };
+    } catch (error) {
+      const conflicts = await this.conflicted(dir);
+      if (conflicts.length === 0) {
+        if (await this.merging(dir)) await this.git(dir, 'merge --abort').catch(() => undefined);
+        throw error;
+      }
+      return { base, outcome: 'conflicts', conflicts };
+    }
+  }
+
+  /**
+   * Finish a merge catchUp left in conflict, once the agent has resolved it.
+   * Refused — and the merge abandoned, the branch back as it was built —
+   * while any of the files still holds a conflict marker: a pull request
+   * with `<<<<<<<` in it is worse than one that needs a rebase.
+   */
+  async concludeMerge(
+    dir: string,
+    conflicts: string[],
+    base: string
+  ): Promise<{ ok: true; head: string } | { ok: false; unresolved: string[] }> {
+    if (!(await this.merging(dir))) {
+      // The agent finished the merge itself, against the instruction. Fine
+      // when it holds the base; otherwise it was abandoned.
+      return (await this.contains(dir, base))
+        ? { ok: true, head: await this.headCommit(dir) }
+        : { ok: false, unresolved: conflicts };
+    }
+    const unresolved = conflicts.filter((file) => {
+      const at = path.join(dir, file);
+      if (!fs.existsSync(at)) return false; // Resolved by deleting it.
+      try {
+        return /^(<{7}|>{7})( |$)/m.test(fs.readFileSync(at, 'utf8'));
+      } catch {
+        return true;
+      }
+    });
+    if (unresolved.length > 0) {
+      await this.git(dir, 'merge --abort').catch(() => undefined);
+      return { ok: false, unresolved };
+    }
+    const { paths } = await this.uncommitted(dir);
+    if (paths.length > 0) await this.git(dir, `add -A -- ${paths.map(posixQuote).join(' ')}`);
+    const left = await this.conflicted(dir);
+    if (left.length > 0) {
+      await this.git(dir, 'merge --abort').catch(() => undefined);
+      return { ok: false, unresolved: left };
+    }
+    await this.git(
+      dir,
+      `-c user.name=${posixQuote('mvpfy worker')} -c user.email=${posixQuote('worker@mvpfy.local')} ` +
+        'commit --no-verify --no-edit'
+    );
+    return { ok: true, head: await this.headCommit(dir) };
+  }
+
+  private async merging(dir: string): Promise<boolean> {
+    return this.git(dir, 'rev-parse -q --verify MERGE_HEAD').then(
+      () => true,
+      () => false
+    );
+  }
+
+  private async contains(dir: string, commit: string): Promise<boolean> {
+    return this.git(dir, `merge-base --is-ancestor ${commit} HEAD`).then(
+      () => true,
+      () => false
+    );
+  }
+
+  private async conflicted(dir: string): Promise<string[]> {
+    const out = await this.git(dir, 'diff --name-only --diff-filter=U -z').catch(() => '');
+    return out.split('\0').filter(Boolean);
+  }
+
   async hasBranch(dir: string, branch: string): Promise<boolean> {
     try {
       await this.git(dir, `rev-parse --verify ${posixQuote(`refs/heads/${branch}`)}`);

@@ -44,6 +44,8 @@ export class FakeGit {
   private commitCounter = 0;
   /** The base branch tip; a test moves it to model the base moving on. */
   base = SHA('a');
+  /** repositoryId → the commit its branch was cut from. */
+  cutFrom = new Map<string, string>();
   /** The start point each prepareWorktree was handed, in order. */
   startPoints: Array<string | undefined> = [];
 
@@ -62,6 +64,7 @@ export class FakeGit {
   ): Promise<string> {
     if (this.unclonable.has(repo.id)) throw new Error(`could not read from remote ${repo.name}`);
     this.startPoints.push(startPoint);
+    this.cutFrom.set(repo.id, startPoint ?? this.base);
     const dir = this.layout.worktreeDir(tenantId, executionId, repo.id);
     fs.mkdirSync(dir, { recursive: true });
     return dir;
@@ -123,6 +126,44 @@ export class FakeGit {
 
   async originUrl(dir: string): Promise<string> {
     return `https://github.com/acme/${this.idOf(dir).slice(0, 8)}.git`;
+  }
+
+  /** Where the base branch is by the time the build hands over; unset when it has not moved. */
+  latestBase?: string;
+  /** Repositories whose catch-up merge stops on conflicts, and in which files. */
+  conflictsIn = new Map<string, string[]>();
+  /** Repositories where the conflicts are still there after the agent. */
+  unresolvedIn = new Set<string>();
+  /** What the catch-up merge brought in, as changedBetween reports it. */
+  mergedFiles: string[] = [];
+  catchUps: string[] = [];
+  aborted: string[] = [];
+
+  async catchUp(_tenantId: string, _repo: ExecutionRepository, dir: string) {
+    const id = this.idOf(dir);
+    this.catchUps.push(id);
+    if (!this.latestBase) {
+      return { base: this.cutFrom.get(id) ?? this.base, outcome: 'up_to_date' as const, conflicts: [] };
+    }
+    const base = this.latestBase;
+    const conflicts = this.conflictsIn.get(id);
+    if (conflicts) return { base, outcome: 'conflicts' as const, conflicts };
+    this.heads.set(id, SHA('d'));
+    return { base, outcome: 'merged' as const, conflicts: [] };
+  }
+
+  async concludeMerge(dir: string, conflicts: string[]) {
+    const id = this.idOf(dir);
+    if (this.unresolvedIn.has(id)) {
+      this.aborted.push(id);
+      return { ok: false as const, unresolved: conflicts };
+    }
+    this.heads.set(id, SHA('d'));
+    return { ok: true as const, head: SHA('d') };
+  }
+
+  async changedBetween(): Promise<string[]> {
+    return this.mergedFiles;
   }
 
   /** Remote branches and the commit each is on, as a test sets them. */

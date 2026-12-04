@@ -3,7 +3,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Git, looksLikeSecret, parseStatus, removeThroughEngine, withCloneLock } from './git';
-import { ScriptedRunner } from './exec';
+import { ScriptedRunner, ShellRunner } from './exec';
+import { ExecutionRepository } from '../shared/runner/contract';
 import { Layout } from './layout';
 
 const z = (...entries: string[]) => entries.join('\0') + '\0';
@@ -161,5 +162,56 @@ describe("a checkout a product's root-run container wrote into", () => {
     expect(runner.calls[0]?.env?.DOCKER_HOST).toBe('tcp://mvpfy-engine-acme:2375');
     expect(runner.calls[0]?.cwd).toBe('/var/lib/mvpfy/previews');
     await expect(removeThroughEngine(runner, {})("/w/x'; rm -rf /")).rejects.toThrow(/Refusing/);
+  });
+});
+
+describe('catching a build up with its base branch (real git)', () => {
+  const sh = (cwd: string, cmd: string) =>
+    require('node:child_process').execSync(cmd, {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' },
+    });
+
+  async function setup() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'catchup-'));
+    const origin = path.join(root, 'origin');
+    fs.mkdirSync(origin);
+    sh(origin, 'git init -q -b main && printf "one\\ntwo\\nthree\\n" > a.txt && git add . && git commit -qm init');
+    const layout = new Layout(path.join(root, 'work'));
+    const git = new Git(new ShellRunner(), layout);
+    const repo = { id: '33333333-3333-4333-8333-333333333333', name: 'api', url: origin, base_branch: 'main' } as unknown as ExecutionRepository;
+    const base = await git.baseCommit('11111111-1111-4111-8111-111111111111', repo);
+    const tree = await git.prepareWorktree('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', repo, base);
+    return { origin, git, repo, tree };
+  }
+
+  it('merges a moved base in cleanly', async () => {
+    const { origin, git, repo, tree } = await setup();
+    fs.writeFileSync(path.join(tree, 'b.txt'), 'mine\n');
+    await git.commit(tree, 'mine', ['b.txt']);
+    sh(origin, 'echo theirs > c.txt && git add . && git commit -qm theirs');
+    const r = await git.catchUp('11111111-1111-4111-8111-111111111111', repo, tree);
+    expect(r.outcome).toBe('merged');
+    expect(fs.readFileSync(path.join(tree, 'c.txt'), 'utf8')).toBe('theirs\n');
+    expect((await git.catchUp('11111111-1111-4111-8111-111111111111', repo, tree)).outcome).toBe('up_to_date');
+  });
+
+  it('stops on a conflict, then finishes once it is resolved', async () => {
+    const { origin, git, repo, tree } = await setup();
+    fs.writeFileSync(path.join(tree, 'a.txt'), 'one\nMINE\nthree\n');
+    await git.commit(tree, 'mine', ['a.txt']);
+    sh(origin, 'printf "one\\nTHEIRS\\nthree\\n" > a.txt && git commit -qam theirs');
+    const r = await git.catchUp('11111111-1111-4111-8111-111111111111', repo, tree);
+    expect(r).toMatchObject({ outcome: 'conflicts', conflicts: ['a.txt'] });
+    expect(await git.concludeMerge(tree, r.conflicts, r.base)).toEqual({ ok: false, unresolved: ['a.txt'] });
+    expect(fs.readFileSync(path.join(tree, 'a.txt'), 'utf8')).toBe('one\nMINE\nthree\n');
+
+    const again = await git.catchUp('11111111-1111-4111-8111-111111111111', repo, tree);
+    fs.writeFileSync(path.join(tree, 'a.txt'), 'one\nMINE and THEIRS\nthree\n');
+    const done = await git.concludeMerge(tree, again.conflicts, again.base);
+    expect(done.ok).toBe(true);
+    expect(await git.hasUncommittedChanges(tree)).toBe(false);
+    expect((await git.catchUp('11111111-1111-4111-8111-111111111111', repo, tree)).outcome).toBe('up_to_date');
   });
 });

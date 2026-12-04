@@ -84,6 +84,7 @@ import { ensureSignInFolders } from './signInFolders';
 import { Feature1Transport } from './transport';
 import { VerificationResult, Verifier } from './verify';
 import { Worker } from './worker';
+import { Confinement, bubblewrapModeFrom, confined, existing } from './bubblewrap';
 import {
   CodeFile,
   DATABASE_COLUMNS_SQL,
@@ -1783,6 +1784,46 @@ export async function doctor(): Promise<number> {
 }
 
 /**
+ * Whether the sandbox runs each command inside bubblewrap, proved by running
+ * one before anything else: required (the host runs gVisor and says so) and
+ * not working is a sandbox that does not start; asked for where it may not
+ * work (auto), it says why and runs commands as they are.
+ */
+async function sandboxConfinement(root: string): Promise<Confinement | null> {
+  const mode = bubblewrapModeFrom(process.env);
+  if (mode === 'off') return null;
+  const confine: Confinement = {
+    root,
+    home: process.env.HOME && fs.existsSync(process.env.HOME) ? process.env.HOME : null,
+    agentDirs: existing([
+      '/var/lib/mvpfy-agent',
+      process.env.CLAUDE_CONFIG_DIR,
+      process.env.CODEX_HOME,
+    ]),
+  };
+  const proof = await new ShellRunner().run(
+    confined('touch /usr/.mvpfy-confined 2>/dev/null && exit 3; true', confine, root, false),
+    {
+      cwd: root,
+      timeoutMs: 30_000,
+    }
+  );
+  if (proof.code === 0) {
+    log(
+      'every command runs inside bubblewrap: the system read-only, the agent’s sign-in only for the agent'
+    );
+    return confine;
+  }
+  const why =
+    proof.code === 3
+      ? 'the system was writable inside it'
+      : (proof.stderr || proof.stdout).trim().split('\n').slice(-1)[0] || `exit ${proof.code}`;
+  if (mode === 'require') throw new Error(`bubblewrap is required here and does not work: ${why}`);
+  log(`bubblewrap is not available (${why}); commands run as they are`);
+  return null;
+}
+
+/**
  * `sandbox`: run what a worker sends, and hold nothing of the worker's.
  * See sandbox.ts for why this is a separate container.
  */
@@ -1792,6 +1833,7 @@ export async function sandbox(): Promise<void> {
   }
   ensureSignInFolders();
   const config = sandboxServerConfigFrom(process.env, workerRootFrom());
+  config.confine = await sandboxConfinement(config.root);
   const server = new SandboxServer(config, new ShellRunner(), log);
   const port = await server.listen();
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {

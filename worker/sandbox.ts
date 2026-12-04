@@ -1,3 +1,4 @@
+import { Confinement, confined, isAgentRun } from './bubblewrap';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
@@ -55,6 +56,8 @@ export interface SandboxServerConfig {
    * every test that wrote a temporary file failed with ENOSPC from then on.
    */
   tmpDir?: string;
+  /** Each command inside bubblewrap (bubblewrap.ts); null when it runs as it is. */
+  confine?: Confinement | null;
 }
 
 /** Empties and makes the sandbox's temporary directory. Never outside root. */
@@ -258,7 +261,11 @@ export class SandboxServer {
     this.log(`run ${request.id} started in ${request.cwd}`);
     let result: CommandResult;
     try {
-      result = await this.runner.run(request.command, {
+      const confine = this.config.confine;
+      const command = confine
+        ? confined(request.command, confine, request.cwd, isAgentRun(request.env ?? {}))
+        : request.command;
+      result = await this.runner.run(command, {
         cwd: request.cwd,
         // The worker's choice of environment and nothing of this process's,
         // so the sandbox's own token is not handed to what it runs. Only

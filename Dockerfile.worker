@@ -31,12 +31,13 @@ FROM ${NODE_IMAGE}
 # here, and nothing points the worker itself at one. buildx because without it
 # compose falls back to the old builder, which cannot build a Dockerfile that
 # uses BuildKit features — and setup's instructions ask for cache mounts.
+# bubblewrap confines each command the sandbox runs (worker/bubblewrap.ts).
 # python3, make and g++ build a dependency's native module when no prebuilt
 # one fits (bcrypt on linux/arm64 has none): without them `npm ci` fails in
 # the sandbox and a repository's tests never start.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git openssh-client tini python3 make g++ \
+      ca-certificates curl git openssh-client tini python3 make g++ bubblewrap \
  && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
       -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \

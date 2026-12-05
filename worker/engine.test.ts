@@ -148,12 +148,22 @@ describe('a story sent back after review', () => {
     expect(prompt).toContain('• 2026-12-04: Assert that the publish flags stay false');
   });
 
-  it('starts from the earlier open pull request, then closes it in favour of the new one', async () => {
+  it('publishes a rerun to the earlier open pull request instead of opening another', async () => {
     const earlier = 'mvpfy/0a3d6f4c-662f-4aeb-b497-fded7fa6b473';
     h.prs.earlier.set('acme/api#US-09', {
       url: 'https://github.com/acme/api/pull/76',
       number: 76,
       headBranch: earlier,
+    });
+    h.prs.open.set(`acme/${IDS.repoApi.slice(0, 8)}#${earlier}`, {
+      url: 'https://github.com/acme/api/pull/76',
+      number: 76,
+      repositoryOwner: 'acme',
+      repositoryName: IDS.repoApi.slice(0, 8),
+      headBranch: earlier,
+      baseBranch: 'main',
+      createdByThisAttempt: false,
+      state: 'OPEN',
     });
     h.git.remoteBranches.set(earlier, 'c'.repeat(40));
     const { checkpoint } = await start(standaloneStoryExecution());
@@ -161,10 +171,57 @@ describe('a story sent back after review', () => {
     const ending = await h.engine.run(checkpoint, never);
     expect(ending).toBe('ready_for_testing');
     expect(h.git.startPoints).toEqual(['c'.repeat(40)]);
-    expect(h.prs.creates).toHaveLength(1);
-    expect(h.prs.closed).toEqual([
-      { number: 76, comment: expect.stringMatching(/^Superseded by https:\/\/github\.com\/acme\/.*\/pull\/\d+/) },
-    ]);
+    // Same pull request: nothing opened, nothing closed.
+    expect(h.prs.creates).toHaveLength(0);
+    expect(h.prs.closed).toEqual([]);
+    // The new commits go onto its branch, and this build's own branch is still pushed.
+    expect(h.git.headPushes.map((p) => p.branch)).toEqual([earlier]);
+    expect(h.git.pushes).toHaveLength(1);
+    // Its description is refreshed with this build's summary and reviewers are told.
+    expect(h.prs.refreshes).toHaveLength(1);
+    expect(h.prs.refreshes[0].number).toBe(76);
+    expect(h.prs.refreshes[0].managed).toContain('Built by a mvpfy worker');
+    expect(h.prs.comments).toEqual([{ number: 76, body: expect.stringMatching(/^Updated by build `/) }]);
+    const row = checkpoint.repositories.find((r) => r.repositoryId === IDS.repoApi);
+    expect(row?.pullRequestUrl).toBe('https://github.com/acme/api/pull/76');
+  });
+
+  it('opens no second pull request when the earlier branch moved meanwhile', async () => {
+    const earlier = 'mvpfy/0a3d6f4c-662f-4aeb-b497-fded7fa6b473';
+    h.prs.earlier.set('acme/api#US-09', {
+      url: 'https://github.com/acme/api/pull/76',
+      number: 76,
+      headBranch: earlier,
+    });
+    h.git.remoteBranches.set(earlier, 'c'.repeat(40));
+    h.git.failPushHead.add(earlier);
+    const { checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    const ending = await h.engine.run(checkpoint, never);
+    expect(ending).not.toBe('ready_for_testing');
+    expect(h.prs.creates).toHaveLength(0);
+    expect(h.prs.closed).toEqual([]);
+    const row = checkpoint.repositories.find((r) => r.repositoryId === IDS.repoApi);
+    expect(row?.error).toMatch(/Could not update the open pull request https:\/\/github\.com\/acme\/api\/pull\/76/);
+    expect(row?.error).toMatch(/no new pull request was opened/);
+  });
+
+  it('still hands over when only the description refresh fails', async () => {
+    const earlier = 'mvpfy/0a3d6f4c-662f-4aeb-b497-fded7fa6b473';
+    h.prs.earlier.set('acme/api#US-09', { url: 'https://github.com/acme/api/pull/76', number: 76, headBranch: earlier });
+    h.prs.open.set(`acme/${IDS.repoApi.slice(0, 8)}#${earlier}`, {
+      url: 'https://github.com/acme/api/pull/76', number: 76, repositoryOwner: 'acme',
+      repositoryName: IDS.repoApi.slice(0, 8), headBranch: earlier, baseBranch: 'main',
+      createdByThisAttempt: false, state: 'OPEN',
+    });
+    h.git.remoteBranches.set(earlier, 'c'.repeat(40));
+    h.prs.failRefresh = true;
+    const { checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    expect(await h.engine.run(checkpoint, never)).toBe('ready_for_testing');
+    expect(h.prs.creates).toHaveLength(0);
+    expect(h.prs.comments).toEqual([]);
+    expect(h.logs.some((l) => /incomplete: could not refresh the description/.test(l))).toBe(true);
   });
 
   it('starts from the base when the earlier branch is gone', async () => {

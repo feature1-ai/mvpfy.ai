@@ -124,6 +124,15 @@ export class FakeGit {
     this.pushes.push({ dir, branch, base });
   }
 
+  /** Branches whose non-forced push is refused, as when somebody pushed to them meanwhile. */
+  failPushHead = new Set<string>();
+  headPushes: Array<{ dir: string; branch: string }> = [];
+
+  async pushHead(dir: string, branch: string, _base: string): Promise<void> {
+    if (this.failPushHead.has(branch)) throw new Error('rejected: non-fast-forward');
+    this.headPushes.push({ dir, branch });
+  }
+
   async originUrl(dir: string): Promise<string> {
     return `https://github.com/acme/${this.idOf(dir).slice(0, 8)}.git`;
   }
@@ -200,6 +209,22 @@ export class FakePullRequests {
     return this.earlier.get(`${owner}/${name}#${code}`) ?? null;
   }
 
+  /** Description refreshes and comments on pull requests that were already open. */
+  refreshes: Array<{ number: number; managed: string }> = [];
+  comments: Array<{ number: number; body: string }> = [];
+  failRefresh = false;
+
+  async refreshBody(_target: unknown, number: number, managed: string) {
+    if (this.failRefresh) return false;
+    this.refreshes.push({ number, managed });
+    return true;
+  }
+
+  async comment(_target: unknown, number: number, body: string) {
+    this.comments.push({ number, body });
+    return true;
+  }
+
   async close(_cwd: string, _owner: string, _name: string, number: number, comment: string) {
     this.closed.push({ number, comment });
     return true;
@@ -274,6 +299,8 @@ export interface Harness {
   transport: FakeFeature1;
   git: FakeGit;
   prs: FakePullRequests;
+  /** What the engine wrote to its run log. */
+  logs: string[];
   agent: FakeAgent;
   runner: ScriptedRunner;
   credentials: ExecutionCredentialSession;
@@ -303,6 +330,7 @@ export function makeHarness(
   });
   const git = new FakeGit(layout);
   const prs = new FakePullRequests();
+  const logs: string[] = [];
   const agent = new FakeAgent();
   const redactor = new Redactor();
   // Every discovered or named check passes unless a test says otherwise:
@@ -325,6 +353,9 @@ export function makeHarness(
     credentials,
     now: () => new Date(clock),
     sleep: async () => {},
+    log: (line: string) => {
+      logs.push(line);
+    },
   });
 
   return {
@@ -334,6 +365,7 @@ export function makeHarness(
     transport,
     git,
     prs,
+    logs,
     agent,
     runner,
     redactor,

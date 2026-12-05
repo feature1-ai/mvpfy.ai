@@ -51,6 +51,51 @@ export interface PullRequestTarget {
   body: string;
 }
 
+/**
+ * The part of a pull request's description the worker owns.
+ *
+ * Everything between these two markers is rewritten on every build of the
+ * item; everything outside them is the reviewers' and is never touched. A
+ * rerun therefore updates its own summary in place while notes people added
+ * above or below it survive.
+ */
+export const MANAGED_START = '<!-- mvpfy:managed:start -->';
+export const MANAGED_END = '<!-- mvpfy:managed:end -->';
+
+export function managedSection(body: string): string {
+  return `${MANAGED_START}\n${body.trim()}\n${MANAGED_END}`;
+}
+
+/**
+ * The description with the worker's section replaced by `managed`.
+ *
+ * - Marked: only the text between the markers changes.
+ * - Unmarked, written by an older worker (its heading, "Built by a mvpfy
+ *   worker" and the execution line): that block is the worker's; it is
+ *   replaced and anything around it kept.
+ * - Anything else: the new section goes on top and the description is kept
+ *   below it, word for word.
+ */
+export function mergeManagedBody(current: string, managed: string): string {
+  const section = managedSection(managed);
+  const start = current.indexOf(MANAGED_START);
+  const end = current.indexOf(MANAGED_END);
+  if (start >= 0 && end > start && current.indexOf(MANAGED_START, start + 1) < 0) {
+    return current.slice(0, start) + section + current.slice(end + MANAGED_END.length);
+  }
+  const built = current.indexOf('Built by a mvpfy worker');
+  const exec = current.search(/<sub>execution `[^`]*`[^\n]*<\/sub>/);
+  if (built >= 0 && exec > built) {
+    const headingAt = current.lastIndexOf('## ', built);
+    const from = headingAt >= 0 ? headingAt : built;
+    const lineEnd = current.indexOf('\n', exec);
+    const to = lineEnd >= 0 ? lineEnd : current.length;
+    return current.slice(0, from) + section + current.slice(to);
+  }
+  const kept = current.trim();
+  return kept ? `${section}\n\n${kept}\n` : section;
+}
+
 export class PullRequestError extends Error {
   constructor(
     message: string,
@@ -211,7 +256,7 @@ export class PullRequests {
     // The body is written through the redactor: it is the most public thing
     // the worker produces, and an agent that pasted a token into its summary
     // must not have it published.
-    fs.writeFileSync(bodyFile, this.redactor.redact(target.body), 'utf8');
+    fs.writeFileSync(bodyFile, this.redactor.redact(managedSection(target.body)), 'utf8');
     try {
       const res = await this.gh(
         target.worktree,
@@ -234,6 +279,52 @@ export class PullRequests {
         `Could not open a pull request for ${target.owner}/${target.name}`,
         this.redactor.line(res.stderr || res.stdout)
       );
+    } finally {
+      fs.rmSync(bodyFile, { force: true });
+    }
+  }
+
+  /**
+   * Rewrite the worker's section of an open pull request's description for a
+   * new build, keeping every word outside it.
+   *
+   * The description is read again just before writing; if somebody changed it
+   * in between, the merge is redone on their version, so their edit is never
+   * overwritten. Returns false when it could not be read or written: the
+   * caller says the refresh is incomplete, and nothing else is opened.
+   */
+  async refreshBody(
+    target: Pick<PullRequestTarget, 'worktree' | 'owner' | 'name'>,
+    number: number,
+    managed: string
+  ): Promise<boolean> {
+    const repo = posixQuote(`${target.owner}/${target.name}`);
+    const read = async (): Promise<string | null> => {
+      const res = await this.gh(target.worktree, `pr view ${number} --repo ${repo} --json body`);
+      if (res.code !== 0) return null;
+      try {
+        const parsed = JSON.parse(res.stdout.trim() || '{}');
+        return typeof parsed.body === 'string' ? parsed.body : '';
+      } catch {
+        return null;
+      }
+    };
+    const safe = this.redactor.redact(managed);
+    let current = await read();
+    if (current === null) return false;
+    let next = mergeManagedBody(current, safe);
+    const again = await read();
+    if (again === null) return false;
+    if (again !== current) {
+      current = again;
+      next = mergeManagedBody(current, safe);
+    }
+    if (next === current) return true;
+    const bodyFile = path.join(target.worktree, '.mvpfy-pr-body.md');
+    fs.writeFileSync(bodyFile, next, 'utf8');
+    try {
+      const res = await this.gh(target.worktree, `pr edit ${number} --repo ${repo} --body-file ${posixQuote(bodyFile)}`);
+      return res.code === 0;
     } finally {
       fs.rmSync(bodyFile, { force: true });
     }

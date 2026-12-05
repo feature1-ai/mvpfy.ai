@@ -964,10 +964,34 @@ export class ExecutionEngine {
         return `${repo.name}: ${row.error}.`;
       }
 
+      // A rerun of an item whose pull request is still open publishes to
+      // that pull request's branch, so its number, review discussion and
+      // reviewers stay where they are (FEA-US-621). This build's own branch
+      // is pushed as well: the test link and the review read it.
+      const continuing = row.continues && !row.continues.closed ? row.continues : null;
       this.assertLive(`pushing ${repo.name}`);
       if (!row.pushed) {
         await this.deps.git.push(tree, branch, repo.base_branch);
         row.pushed = true;
+        this.deps.store.save(checkpoint, this.now());
+      }
+      if (continuing && !row.pushedToContinued) {
+        try {
+          // Never forced: the build started from that branch's commit, so
+          // this is a fast-forward unless somebody pushed to it meanwhile —
+          // and then nothing of theirs is replaced.
+          await this.deps.git.pushHead(tree, continuing.branch, repo.base_branch);
+        } catch (error) {
+          row.error = this.deps.redactor.line(
+            `Could not update the open pull request ${continuing.url}: its branch ${continuing.branch} ` +
+              `changed after this build started, or the push was refused ` +
+              `(${error instanceof GitError ? error.failure.message : (error as Error).message}). ` +
+              `Nothing was replaced and no new pull request was opened; run it again to build on the latest`
+          );
+          this.deps.store.save(checkpoint, this.now());
+          return `${repo.name}: ${row.error}.`;
+        }
+        row.pushedToContinued = true;
         this.deps.store.save(checkpoint, this.now());
       }
       row.commits = await this.deps.git.commitsSince(tree, baseCommit);
@@ -983,15 +1007,7 @@ export class ExecutionEngine {
       const origin = await this.deps.git.originUrl(tree);
       const github = PullRequests.repoFrom(origin);
       if (!github) throw new Error(`Could not tell which GitHub repository ${origin} is`);
-      const pr = await this.deps.pullRequests.ensure({
-        worktree: tree,
-        owner: github.owner,
-        name: github.name,
-        headBranch: branch,
-        baseBranch: repo.base_branch,
-        title:
-          `${execution.snapshot.code ?? ''} ${execution.snapshot.title ?? 'Implementation'}`.trim(),
-        body: pullRequestBody({
+      const managed = pullRequestBody({
           ...(execution.snapshot.code ? { artifactCode: execution.snapshot.code } : {}),
           artifactTitle: execution.snapshot.title ?? 'Implementation',
           executionId: execution.id,
@@ -1005,13 +1021,23 @@ export class ExecutionEngine {
             ...(r.reason ? { reason: r.reason } : {}),
           })),
           ...(checkpoint.sameCause?.length ? { sameCause: checkpoint.sameCause } : {}),
-        }),
+        });
+      const pr = await this.deps.pullRequests.ensure({
+        worktree: tree,
+        owner: github.owner,
+        name: github.name,
+        headBranch: continuing?.branch ?? branch,
+        baseBranch: repo.base_branch,
+        title:
+          `${execution.snapshot.code ?? ''} ${execution.snapshot.title ?? 'Implementation'}`.trim(),
+        body: managed,
       });
       // Written down the moment it exists. A crash between opening and
       // recording is how a second pull request gets opened on the retry.
       row.pullRequestUrl = pr.url;
       row.outcome = 'pr_created';
       this.deps.store.save(checkpoint, this.now());
+      if (!pr.createdByThisAttempt) await this.refreshPullRequest(checkpoint, row, tree, github, pr.number, managed);
       await this.closeEarlierPullRequest(checkpoint, row, github, pr.url);
       return this.reportRepository(checkpoint, row, verification, [pr.url]);
     } catch (error) {
@@ -1046,6 +1072,42 @@ export class ExecutionEngine {
     } catch (error) {
       this.deps.log?.(`${repo.name}: could not look for an earlier pull request: ${(error as Error).message}`);
       return null;
+    }
+  }
+
+  /**
+   * The pull request was already open (a rerun): bring the worker's part of
+   * its description up to this build and tell its reviewers what changed.
+   * Best effort — the commits are already on its branch — but a refresh that
+   * did not happen is said in the run log rather than passed over.
+   */
+  private async refreshPullRequest(
+    checkpoint: ExecutionCheckpoint,
+    row: RepositoryCheckpoint,
+    tree: string,
+    github: { owner: string; name: string },
+    number: number,
+    managed: string
+  ): Promise<void> {
+    if (row.refreshed) return;
+    const target = { worktree: tree, owner: github.owner, name: github.name };
+    try {
+      const ok = await this.deps.pullRequests.refreshBody(target, number, managed);
+      if (!ok) {
+        this.deps.log?.(`incomplete: could not refresh the description of ${row.pullRequestUrl}; the new commits are on it`);
+        return;
+      }
+      const commits = row.commits?.length ?? 0;
+      await this.deps.pullRequests.comment(
+        target,
+        number,
+        `Updated by build \`${checkpoint.execution.id}\`: ${commits} new commit${commits === 1 ? '' : 's'} on this branch. ` +
+          `The summary above shows this build's criteria and checks; review notes and comments are unchanged.`
+      );
+      row.refreshed = true;
+      this.deps.store.save(checkpoint, this.now());
+    } catch (error) {
+      this.deps.log?.(`incomplete: could not refresh ${row.pullRequestUrl}: ${(error as Error).message}`);
     }
   }
 

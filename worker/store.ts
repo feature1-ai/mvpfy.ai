@@ -34,6 +34,10 @@ export interface RepositoryCheckpoint {
    * Null when there was none; absent until looked for.
    */
   continues?: { url: string; number: number; branch: string; commit: string; closed?: boolean } | null;
+  /** This build's commits are on the continued pull request's branch too. */
+  pushedToContinued?: boolean;
+  /** The continued pull request's description was brought up to this build. */
+  refreshed?: boolean;
   /**
    * Everything that ran here, pass or fail, with the reason a check could
    * not run. Richer than what Feature1 accepts — it only takes passing

@@ -338,8 +338,12 @@ export class ExecutionEngine {
     // One story at a time, each checked before the next is started. See
     // shared/unitRunner.ts for why: a failure found now is about one story,
     // and a failure found after the fifth is about all of them.
-    const checks = new RepositoryChecks(this.deps.verifier, this.deps.git, (repositoryId) =>
-      this.checksOnBase(checkpoint, repositoryId, signal)
+    const checks = new RepositoryChecks(
+      this.deps.verifier,
+      this.deps.git,
+      (repositoryId) => this.checksOnBase(checkpoint, repositoryId, signal),
+      // The secrets scan covers what the build added since this commit.
+      (repositoryId) => this.deps.store.repository(checkpoint, repositoryId).baseCommit
     );
     const built = await runUnits<Snapshot, Ending>(
       units,

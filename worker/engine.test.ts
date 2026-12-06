@@ -432,7 +432,9 @@ describe('verification', () => {
     expect(ending).toBe('ready_for_testing');
     // Only what passed goes to Feature1, which takes nothing else.
     const tests = h.transport.resultsOf(claimed.id)[IDS.repoApi].tests;
-    expect(tests.map((t) => t.command)).toEqual(['npm test --silent']);
+    expect(tests.map((t) => t.command).filter((c) => !c.includes('talisman'))).toEqual([
+      'npm test --silent',
+    ]);
   });
 
   it('still fails the repository when a required check fails beside an optional one', async () => {
@@ -837,7 +839,21 @@ describe('the summary a product manager reads', () => {
     const { checkpoint } = await start(standaloneStoryExecution());
     agentChanges(h, IDS.repoApi);
     await h.engine.run(checkpoint, never);
-    expect(h.transport.progressCalls.at(-1)?.body.message).toMatch(/all 1 check passed/);
+    // The repository's test and the secrets scan of what the build added.
+    expect(h.transport.progressCalls.at(-1)?.body.message).toMatch(/all 2 checks passed/);
+  });
+
+  it('fails a story whose change adds a secret, and tells the agent what Talisman found', async () => {
+    const { checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    h.runner.when(/talisman --githook pre-push/, {
+      code: 1,
+      stdout: '| backend/.env | Expected file to not contain hex encoded texts |',
+    });
+    expect(await h.engine.run(checkpoint, never)).toBe('failed');
+    const asked = h.agent.runs.map((r) => r.prompt).join('\n');
+    expect(asked).toContain('This is the secrets check (Talisman)');
+    expect(asked).toContain('backend/.env');
   });
 });
 

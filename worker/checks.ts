@@ -40,7 +40,9 @@ export class RepositoryChecks {
      * repository and only when something failed: a check the base branch
      * already fails is not this build's to fix (judgedAgainstBase).
      */
-    private readonly baseline?: (repositoryId: string) => Promise<VerificationResult[] | null>
+    private readonly baseline?: (repositoryId: string) => Promise<VerificationResult[] | null>,
+    /** The commit a repository's build started from, for the secrets scan (verify.ts secretsStep). */
+    private readonly baseOf?: (repositoryId: string) => string | null | undefined
   ) {}
 
   private async againstBase(
@@ -70,6 +72,7 @@ export class RepositoryChecks {
     const stuck = this.nothingRan.get(repositoryId);
     if (stuck) return stuck;
     const head = await this.headOf(worktrees[repositoryId]);
+    const base = this.baseOf?.(repositoryId);
     const known = this.passedAt.get(repositoryId);
     if (head && known?.head === head) return known.results;
 
@@ -78,6 +81,7 @@ export class RepositoryChecks {
       await this.verifier.verifyRepository(repositoryId, {
         worktrees,
         ...(signal ? { signal } : {}),
+        ...(base ? { base } : {}),
       })
     );
     // Kept only when it is a statement about finished code: something ran,
@@ -121,6 +125,15 @@ export class RepositoryChecks {
  * what a person would paste to a colleague. The output is already redacted
  * by the runner that captured it.
  */
+const SECRETS_BRIEF =
+  'This is the secrets check (Talisman): something this build added looks like a secret — a key, ' +
+  'token, password, private key, or a file that usually holds one. Take it out of the code and read ' +
+  'it from configuration or the environment instead. Only when it is certainly not a secret (a test ' +
+  "fixture, a hash), add that file to the repository's .talismanrc with a comment saying why, so a " +
+  'reviewer sees the decision in the pull request. A repository without a .talismanrc is checked ' +
+  'with `threshold: high`; a new .talismanrc must say `threshold: high` too, or every low-severity ' +
+  'hint will start failing.';
+
 export function failureBrief(
   failures: Array<{ repositoryName: string; result: VerificationResult }>
 ): string {
@@ -128,6 +141,7 @@ export function failureBrief(
     .map(({ repositoryName, result }) =>
       [
         `In ${repositoryName}, \`${result.command}\` exited with code ${result.exitCode ?? 'unknown'}.`,
+        ...(result.stepId.startsWith('secrets-') ? [SECRETS_BRIEF] : []),
         result.output?.trim() ? `The end of its output:\n${result.output.trim()}` : result.summary,
       ].join('\n')
     )

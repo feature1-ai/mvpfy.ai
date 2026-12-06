@@ -79,6 +79,58 @@ export interface VerifyOptions {
   signal?: AbortSignal;
   /** Where each repository's checkout is, by repository id. */
   worktrees: Record<string, string>;
+  /**
+   * The commit the build started from. Given, the change since it is also
+   * scanned for secrets (secretsStep); not given — the base checkout itself,
+   * a test link's checks — there is no change to scan.
+   */
+  base?: string;
+}
+
+/**
+ * Secrets the change adds: keys, tokens, private keys, passwords, and files
+ * that look like them, found by Talisman (github.com/thoughtworks/talisman).
+ *
+ * Only what this build added, from the base commit to the branch tip: the
+ * repository's history is not this build's to answer for. A finding fails
+ * the check like a failing test, so the agent gets Talisman's table naming
+ * the file and the reason and has to take the secret out; a repository can
+ * say "this one is fine" in its own .talismanrc, which Talisman reads, and
+ * which then shows up in the pull request for a reviewer to see.
+ */
+/**
+ * What a repository without its own .talismanrc is held to. Talisman's
+ * default fails on any low-severity hint — the word "password" or "token" in
+ * ordinary code — and on mvpfy-aiagent that failed all of its last twelve
+ * merged pull requests. At "high" those twelve pass while a private key, a
+ * GitHub token and an AWS secret key are still caught (tried on 6 Dec 2026).
+ */
+const TALISMAN_DEFAULTS = ['threshold: high', 'version: "1.0"'];
+
+export function secretsStep(repositoryId: string, base: string): VerificationStep | null {
+  if (!/^[0-9a-f]{7,40}$/i.test(base)) return null;
+  return {
+    id: `secrets-${repositoryId}`,
+    kind: 'other',
+    name: 'Secrets in the change (Talisman)',
+    command: [
+      'command -v talisman >/dev/null || { echo "Talisman is not installed on this runner" >&2; exit 127; }',
+      'head=$(git rev-parse HEAD)',
+      `[ "$head" = "${base}" ] && { echo "Nothing changed since the base commit"; exit 0; }`,
+      `range=$(printf 'refs/heads/mvpfy %s refs/heads/mvpfy %s' "$head" "${base}")`,
+      // The repository's own .talismanrc when it has one; otherwise only
+      // high-severity findings fail (TALISMAN_DEFAULTS), from a config kept
+      // outside the checkout so nothing is left behind to be committed.
+      '[ -f .talismanrc ] && { echo "$range" | talisman --githook pre-push; exit $?; }',
+      'cfg=$(mktemp -d)',
+      `printf '%s\\n' ${TALISMAN_DEFAULTS.map((l) => `'${l}'`).join(' ')} > "$cfg/.talismanrc"`,
+      'gitdir=$(git rev-parse --absolute-git-dir); top=$(pwd)',
+      '(cd "$cfg" && echo "$range" | GIT_DIR="$gitdir" GIT_WORK_TREE="$top" talisman --githook pre-push)',
+      'code=$?; rm -rf "$cfg"; exit $code',
+    ].join('\n'),
+    repositoryId,
+    timeoutMs: 5 * 60_000,
+  };
 }
 
 /**
@@ -385,6 +437,15 @@ export class Verifier {
           ...(opts.signal ? { signal: opts.signal } : {}),
           discovered,
         })
+      );
+    }
+    // Only once the repository's own checks have run: a clean secrets scan
+    // says nothing about whether the code works, so it must not turn
+    // "nothing could run" into a repository that can be handed over.
+    const secrets = opts.base && worktree ? secretsStep(repositoryId, opts.base) : null;
+    if (secrets && results.some((r) => r.outcome === 'passed' || r.outcome === 'failed')) {
+      results.push(
+        await this.runStep(secrets, worktree, opts.signal ? { signal: opts.signal } : {})
       );
     }
     return results;

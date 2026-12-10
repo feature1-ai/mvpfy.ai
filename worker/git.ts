@@ -590,7 +590,14 @@ export class Git {
    */
   async commit(dir: string, message: string, paths: string[]): Promise<string | null> {
     if (paths.length === 0) return null;
-    await this.git(dir, `add -- ${paths.map(posixQuote).join(' ')}`);
+    // A deletion already in the index (`D `, e.g. brought in by merging main)
+    // is in neither index nor tree, and `git add -- path` of it fails with
+    // "pathspec did not match any files". It is committed as staged, so only
+    // paths still in the index or on disk are added.
+    const quoted = paths.map(posixQuote).join(' ');
+    const inIndex = new Set((await this.git(dir, `ls-files -z -- ${quoted}`)).split('\0').filter(Boolean));
+    const addable = paths.filter((p) => inIndex.has(p) || fs.existsSync(path.join(dir, p)));
+    if (addable.length) await this.git(dir, `add -- ${addable.map(posixQuote).join(' ')}`);
     const staged = await this.git(dir, 'diff --cached --name-only');
     if (!staged.trim()) return null;
     await this.git(

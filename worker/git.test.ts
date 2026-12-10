@@ -197,6 +197,26 @@ describe('catching a build up with its base branch (real git)', () => {
     expect((await git.catchUp('11111111-1111-4111-8111-111111111111', repo, tree)).outcome).toBe('up_to_date');
   });
 
+  it('commits a deletion already staged (as merging main leaves it) without git add failing', async () => {
+    const { git, tree } = await setup();
+    fs.writeFileSync(path.join(tree, 'gone.txt'), 'x\n');
+    await git.commit(tree, 'add gone', ['gone.txt']);
+    sh(tree, 'git rm -q gone.txt');
+    fs.writeFileSync(path.join(tree, 'b.txt'), 'mine\n');
+    const { paths } = parseStatus(sh(tree, 'git status --porcelain=v1 -z'));
+    expect(paths).toEqual(expect.arrayContaining(['gone.txt', 'b.txt']));
+    expect(await git.commit(tree, 'mine', paths)).toBeTruthy();
+    expect(fs.existsSync(path.join(tree, 'gone.txt'))).toBe(false);
+    expect(sh(tree, 'git ls-files gone.txt b.txt').trim()).toBe('b.txt');
+    expect(await git.hasUncommittedChanges(tree)).toBe(false);
+
+    fs.writeFileSync(path.join(tree, 'only.txt'), 'y\n');
+    await git.commit(tree, 'add only', ['only.txt']);
+    sh(tree, 'git rm -q only.txt');
+    expect(await git.commit(tree, 'drop only', ['only.txt'])).toBeTruthy();
+    expect(sh(tree, 'git ls-files only.txt').trim()).toBe('');
+  });
+
   it('stops on a conflict, then finishes once it is resolved', async () => {
     const { origin, git, repo, tree } = await setup();
     fs.writeFileSync(path.join(tree, 'a.txt'), 'one\nMINE\nthree\n');

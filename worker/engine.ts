@@ -1,4 +1,5 @@
 import * as os from 'node:os';
+import { usageLimitIn, usageLimitMessage } from './usageLimit';
 import * as path from 'node:path';
 import {
   Execution,
@@ -544,8 +545,15 @@ export class ExecutionEngine {
           const why = outcome.timedOut
             ? 'ran out of time'
             : `stopped with exit code ${outcome.code ?? 'unknown'}`;
+          const limit = outcome.timedOut ? null : usageLimitIn(outcome.tail);
           return stop(
-            this.finish(checkpoint, 'failed', `The coding agent ${why} while building ${label}.`)
+            this.finish(
+              checkpoint,
+              'failed',
+              limit
+                ? usageLimitMessage(limit, label)
+                : `The coding agent ${why} while building ${label}.`
+            )
           );
         }
         for (const setting of requestedLinkSettings(outcome.tail)) {

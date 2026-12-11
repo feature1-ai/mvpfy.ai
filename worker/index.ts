@@ -393,7 +393,7 @@ export async function implement(reference: string): Promise<number> {
     reference
   );
   const target = chosen ?? (await repositoriesFromFeature1(connection, feature, redactor));
-  const execution = executionFor(feature, target, {
+  let execution = executionFor(feature, target, {
     tenantId: connection.tenant.id,
     userId: connection.user.id,
   });
@@ -402,6 +402,12 @@ export async function implement(reference: string): Promise<number> {
     `"${feature.title}"${feature.code ? ` (${feature.code})` : ''}: ` +
       `${feature.stories.length} to build${done ? `, ${done} already finished` : ''}`
   );
+  if (feature.notReady?.length) {
+    log(
+      `${feature.notReady.length} left out, criteria not approved yet: ` +
+        feature.notReady.map((s) => `${s.code ?? s.title} (${s.status.replace(/_/g, ' ')})`).join(', ')
+    );
+  }
   for (const story of feature.stories) {
     log(`  • ${story.code ? `${story.code} ` : ''}${story.title}`);
     // Its criteria, so whoever watches the build sees what "done" means here.
@@ -427,8 +433,28 @@ export async function implement(reference: string): Promise<number> {
   const lifecycle = tracked.length
     ? new Feature1Lifecycle({ call: (name, args) => freshMcp().call(name, args) }, log)
     : null;
+  let building = tracked;
   if (lifecycle) {
     const started = await lifecycle.start(tracked);
+    if (started.ok && started.skipped.length) {
+      // Built without them: their code is left alone and Feature1 is not
+      // told anything about them, so they read as they did before the run.
+      const left = new Set(started.skipped.map((s) => s.code));
+      feature.stories = feature.stories.filter((story) => !story.code || !left.has(story.code));
+      building = started.started;
+      // Same id, so the run label and branch already logged still match.
+      const sameId = execution.id;
+      execution = executionFor(
+        feature,
+        target,
+        { tenantId: connection.tenant.id, userId: connection.user.id },
+        { newId: () => sameId }
+      );
+      log(
+        `${started.skipped.length} not ready, left out of this build: ` +
+          started.skipped.map((s) => s.code).join(', ')
+      );
+    }
     if (!started.ok) {
       log(started.reason);
       await lifecycle.stopped(
@@ -472,7 +498,7 @@ export async function implement(reference: string): Promise<number> {
   if (message) log(message);
   for (const url of pullRequests) log(`pull request: ${url}`);
   if (lifecycle) {
-    if (pullRequests.length > 0) await lifecycle.attach(tracked, pullRequests);
+    if (pullRequests.length > 0) await lifecycle.attach(building, pullRequests);
     if (state === 'ready_for_testing') {
       const evidence: RepositoryEvidence[] = Object.entries(feature1.resultsOf(execution.id)).map(
         ([repositoryId, result]) => ({
@@ -484,10 +510,10 @@ export async function implement(reference: string): Promise<number> {
         })
       );
       const sameCause = store.load(execution.tenant_id, execution.id)?.sameCause ?? [];
-      await lifecycle.finish(tracked, runLabel, evidence, sameCause);
+      await lifecycle.finish(building, runLabel, evidence, sameCause);
     } else {
       await lifecycle.stopped(
-        tracked,
+        building,
         runLabel,
         message ?? `the run ended ${state ?? 'before it started'}`,
         pullRequests.length > 0

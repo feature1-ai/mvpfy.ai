@@ -9,6 +9,7 @@ import {
   PulledFeature,
   PulledStory,
   STORY_FINISHED,
+  STORY_NOT_READY,
   FEATURE_CLOSED,
   WorkKind,
   workKindOf,
@@ -354,9 +355,14 @@ export class Feature1McpReader {
 
     const stories: PulledStory[] = [];
     const finished: PulledFeature['finished'] = [];
+    const notReady: NonNullable<PulledFeature['notReady']> = [];
     for (const listedStory of storiesIn(page.text)) {
       if (STORY_FINISHED.includes(listedStory.status)) {
         finished.push({ title: listedStory.title, status: listedStory.status });
+        continue;
+      }
+      if (STORY_NOT_READY.includes(listedStory.status)) {
+        notReady.push({ code: listedStory.code, title: listedStory.title, status: listedStory.status });
         continue;
       }
       const detail = await mcp.call('get_user_story', { session_id: listedStory.id });
@@ -364,6 +370,14 @@ export class Feature1McpReader {
       if (!story.code && listedStory.code) story.code = listedStory.code;
       await this.addFeedback(mcp, story, detail.structured ?? {});
       stories.push(story);
+    }
+
+    if (stories.length === 0 && notReady.length > 0) {
+      // Never fall through to building the feature as one unit from its title.
+      throw new Feature1ReadError(
+        `No story of "${title}" is ready to build: ${notReady.length} still need their criteria approved ` +
+          `(${notReady.map((s) => s.code ?? s.title).join(', ')}). Approve them in Feature1, then run it again.`
+      );
     }
 
     const prd = sectionOf(page.text, 'PRD');
@@ -379,6 +393,7 @@ export class Feature1McpReader {
       revision: text(summary.updated_at) || digest(page.text),
       stories,
       finished,
+      notReady,
     };
   }
 

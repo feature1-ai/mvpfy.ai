@@ -196,6 +196,43 @@ describe('pulling work through MCP', () => {
     );
   });
 
+  it('leaves stories whose criteria are not approved out of a feature build', async () => {
+    const page = FEATURE_PAGE.replace('**Status**: ready_for_testing', '**Status**: ac_pending_approval');
+    const features = () => ({
+      content: [],
+      structuredContent: {
+        features: [{ id: FEATURE, code: 'ACME-F-7', title: 'Pause everything', status: 'approved' }],
+      },
+    });
+    const calls: Call[] = [];
+    const reader = new Feature1McpReader(
+      fakeMcp(calls, {
+        list_features: features,
+        get_feature: () => ({ content: [{ type: 'text', text: page }] }),
+        get_user_story: (args) => story(String(args.session_id), 'ACME-US-1', 'in_progress'),
+      })
+    );
+    const pulled = await reader.pullWork(MCP, 'f1mcp_access', 'ACME-F-7');
+    expect(pulled.stories.map((s) => s.code)).toEqual(['ACME-US-1']);
+    expect(pulled.notReady).toEqual([
+      { code: 'ACME-US-2', title: 'Audit entry', status: 'ac_pending_approval' },
+    ]);
+    // Never read: it is not being built.
+    expect(calls.filter((c) => c.name === 'get_user_story').map((c) => c.args.session_id)).toEqual([S1]);
+
+    const allDrafts = new Feature1McpReader(
+      fakeMcp([], {
+        list_features: features,
+        get_feature: () => ({
+          content: [{ type: 'text', text: page.replace('**Status**: in_progress', '**Status**: draft') }],
+        }),
+      })
+    );
+    await expect(allDrafts.pullWork(MCP, 'f1mcp_access', 'ACME-F-7')).rejects.toThrow(
+      /No story of "Pause everything" is ready to build: 2 still need their criteria approved \(ACME-US-1, ACME-US-2\)/
+    );
+  });
+
   it('builds a story waiting for review again when a review sent it back', async () => {
     const reader = new Feature1McpReader(
       fakeMcp([], {

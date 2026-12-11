@@ -202,7 +202,9 @@ describe('Git', () => {
   it('commits by path rather than sweeping the checkout', async () => {
     // `git add -A` takes whatever the agent dropped, including a .env it
     // wrote while debugging.
-    const runner = new ScriptedRunner().when(/diff --cached/, { stdout: 'src/a.ts\n' });
+    const runner = new ScriptedRunner()
+      .when(/ls-files/, { stdout: 'src/a.ts\0' })
+      .when(/diff --cached/, { stdout: 'src/a.ts\n' });
     const git = new Git(runner, new Layout(root));
     await git.commit('/tmp/x', 'US-01: thing', ['src/a.ts']);
     const add = runner.calls.find((c) => c.command.startsWith('git add'));

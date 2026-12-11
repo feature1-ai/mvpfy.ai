@@ -21,7 +21,15 @@ export interface LifecycleMcp {
   call(name: string, args: Record<string, unknown>): Promise<ToolResult>;
 }
 
-export type StartOutcome = { ok: true } | { ok: false; reason: string };
+/** A story Feature1 would not start, left out of a feature build. */
+export interface SkippedStory {
+  code: string;
+  reason: string;
+}
+
+export type StartOutcome =
+  | { ok: true; started: string[]; skipped: SkippedStory[] }
+  | { ok: false; reason: string };
 
 /** What was verified for a repository, for the evidence comment. */
 export interface RepositoryEvidence {
@@ -52,21 +60,34 @@ export class Feature1Lifecycle {
   /**
    * Start every criterion of every story, before any change is made.
    *
-   * Feature1 checks design readiness here, as it does for a person: a refusal
-   * (or any failure to start) stops the build before the agent touches the
-   * code, with Feature1's own words as the reason.
+   * Feature1 checks readiness here, as it does for a person (a design that is
+   * not Ready, criteria not approved). A story it refuses is left out of the
+   * build with Feature1's own words as the reason, and the rest go ahead: one
+   * unready story used to stop a whole feature, so a feature with three ready
+   * stories and nine drafts built nothing. Only when no story can be started
+   * does the build stop.
    */
   async start(codes: string[]): Promise<StartOutcome> {
+    const started: string[] = [];
+    const skipped: SkippedStory[] = [];
     for (const code of codes) {
       try {
         await this.mcp.call('mark_all_acs_in_progress', { session_id: code });
         this.log(`${code}: criteria marked in progress in Feature1`);
+        started.push(code);
       } catch (error) {
         const why = (error as Error).message.replace(/^Bulk AC lifecycle update failed:\s*/i, '');
-        return { ok: false, reason: `${code} could not be started in Feature1: ${why}` };
+        skipped.push({ code, reason: why });
+        if (codes.length > 1) this.log(`${code}: skipped, not ready in Feature1: ${why}`);
       }
     }
-    return { ok: true };
+    if (started.length === 0) {
+      const reason = skipped
+        .map((s) => `${s.code} could not be started in Feature1: ${s.reason}`)
+        .join('\n');
+      return { ok: false, reason };
+    }
+    return { ok: true, started, skipped };
   }
 
   /** Attach each pull request to each story, as soon as it exists. */

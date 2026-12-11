@@ -32,26 +32,38 @@ describe('starting a build', () => {
   it('starts every criterion of every story before anything is built', async () => {
     const mcp = fakeMcp();
     const out = await new Feature1Lifecycle(mcp).start(['FEA-US-1', 'FEA-US-2']);
-    expect(out).toEqual({ ok: true });
+    expect(out).toEqual({ ok: true, started: ['FEA-US-1', 'FEA-US-2'], skipped: [] });
     expect(mcp.calls).toEqual([
       { name: 'mark_all_acs_in_progress', args: { session_id: 'FEA-US-1' } },
       { name: 'mark_all_acs_in_progress', args: { session_id: 'FEA-US-2' } },
     ]);
   });
 
-  it('stops with Feature1’s own reason when it refuses, e.g. a design that is not ready', async () => {
+  it('leaves out a story Feature1 refuses, with its reason, and starts the rest', async () => {
     const mcp = fakeMcp({
       'mark_all_acs_in_progress:FEA-US-2':
         'Bulk AC lifecycle update failed: This story needs a design before work starts.',
     });
     const out = await new Feature1Lifecycle(mcp).start(['FEA-US-1', 'FEA-US-2', 'FEA-US-3']);
     expect(out).toEqual({
+      ok: true,
+      started: ['FEA-US-1', 'FEA-US-3'],
+      skipped: [{ code: 'FEA-US-2', reason: 'This story needs a design before work starts.' }],
+    });
+    expect(mcp.calls.map((c) => c.args.session_id)).toEqual(['FEA-US-1', 'FEA-US-2', 'FEA-US-3']);
+  });
+
+  it('stops with Feature1’s own reason when no story can be started', async () => {
+    const mcp = fakeMcp({
+      'mark_all_acs_in_progress:FEA-US-2':
+        'Bulk AC lifecycle update failed: This story needs a design before work starts.',
+    });
+    const out = await new Feature1Lifecycle(mcp).start(['FEA-US-2']);
+    expect(out).toEqual({
       ok: false,
       reason:
         'FEA-US-2 could not be started in Feature1: This story needs a design before work starts.',
     });
-    // The third is not started once the build is not going ahead.
-    expect(mcp.calls.map((c) => c.args.session_id)).toEqual(['FEA-US-1', 'FEA-US-2']);
   });
 });
 

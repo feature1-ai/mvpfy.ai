@@ -77,6 +77,8 @@ export interface PulledFeature {
   stories: PulledStory[];
   /** Stories left out because they are already finished. */
   finished: Array<{ title: string; status: string }>;
+  /** Stories left out of a feature build because their criteria are not approved yet. */
+  notReady?: Array<{ code: string | null; title: string; status: string }>;
 }
 
 type Row = Record<string, unknown>;
@@ -114,6 +116,14 @@ export const FEATURE_CLOSED = [
  * leaves those in what it queues; built again here, they are hours of agent
  * time spent redoing work somebody is about to test.
  */
+/**
+ * Story statuses whose criteria nobody has approved yet: a draft, criteria
+ * still being written, or written and waiting for the PM. A feature build
+ * leaves these out; built anyway, the agent would work to criteria the PM has
+ * not agreed. Asked for by name, a story is still built as it stands.
+ */
+export const STORY_NOT_READY = ['draft', 'ac_generating', 'ac_pending_approval', 'generated'];
+
 export const STORY_FINISHED = [
   'completed',
   'done',

@@ -15,6 +15,18 @@ describe('an agent stopped by its usage limit', () => {
     expect(usageLimitIn('{"seven_day":{"resetsAt":1797076800,"status":"allowed"}}')).toBeNull();
   });
 
+  it('takes the last refusal when the output holds more than one', () => {
+    const earlier = '{"five_hour":{"resetsAt":1797000000,"status":"rejected"}} ... ';
+    expect(usageLimitIn(earlier + TAIL)).toEqual({ resetsAt: new Date(1797076800 * 1000) });
+  });
+
+  it('is found further back when a long last message follows it', () => {
+    // The worker's tail is the last 4,000 characters; the wider output is searched too.
+    const output = TAIL + 'x'.repeat(6000);
+    expect(usageLimitIn(output.slice(-4000))).toBeNull();
+    expect(usageLimitIn(output.slice(-200_000))).toEqual({ resetsAt: new Date(1797076800 * 1000) });
+  });
+
   it('says so in words a person can act on', () => {
     const message = usageLimitMessage({ resetsAt: new Date(1797076800 * 1000) }, 'FEA-US-571 — Act');
     expect(message).toContain('reached its usage limit while building FEA-US-571 — Act');

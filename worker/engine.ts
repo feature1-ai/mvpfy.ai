@@ -545,7 +545,11 @@ export class ExecutionEngine {
           const why = outcome.timedOut
             ? 'ran out of time'
             : `stopped with exit code ${outcome.code ?? 'unknown'}`;
-          const limit = outcome.timedOut ? null : usageLimitIn(outcome.tail);
+          // The tail is the last few thousand characters; a long final message
+          // from the agent pushes the refusal out of it, so look further back too.
+          const limit = outcome.timedOut
+            ? null
+            : (usageLimitIn(outcome.tail) ?? usageLimitIn((outcome.output ?? '').slice(-200_000)));
           return stop(
             this.finish(
               checkpoint,

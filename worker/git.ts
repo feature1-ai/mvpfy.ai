@@ -647,10 +647,31 @@ export class Git {
       throw new Error(`Refusing to push to the base branch ${baseBranch}`);
     }
     if (!validRef(branch)) throw new Error(`Refusing to push an unusable ref: ${branch}`);
-    await this.git(
-      dir,
-      `push --force-with-lease -u origin ${posixQuote(`${branch}:refs/heads/${branch}`)}`
-    );
+    try {
+      await this.git(
+        dir,
+        `push --force-with-lease -u origin ${posixQuote(`${branch}:refs/heads/${branch}`)}`
+      );
+    } catch (err) {
+      // The connection can drop after the remote has taken the push ("RPC
+      // failed; curl 92" with the remote's "Create a pull request" lines in
+      // the same output). The branch is there, so failing would discard
+      // finished work: ask the remote what it holds and carry on when it is
+      // this commit.
+      if (!(await this.remoteHasHead(dir, branch))) throw err;
+    }
+  }
+
+  /** Whether origin's `branch` is exactly the commit checked out in `dir`. */
+  private async remoteHasHead(dir: string, branch: string): Promise<boolean> {
+    try {
+      const head = (await this.git(dir, 'rev-parse HEAD')).trim();
+      const listed = await this.git(dir, `ls-remote origin ${posixQuote(`refs/heads/${branch}`)}`, 60_000);
+      const sha = listed.trim().split(/\s+/)[0] ?? '';
+      return /^[0-9a-f]{40}$/i.test(head) && sha.toLowerCase() === head.toLowerCase();
+    } catch {
+      return false;
+    }
   }
 
   /**

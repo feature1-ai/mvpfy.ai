@@ -235,3 +235,32 @@ describe('catching a build up with its base branch (real git)', () => {
     expect((await git.catchUp('11111111-1111-4111-8111-111111111111', repo, tree)).outcome).toBe('up_to_date');
   });
 });
+
+describe('a push whose connection dropped after the remote took it', () => {
+  const sha = 'a'.repeat(40);
+  const dropped = {
+    code: 1,
+    stderr:
+      'error: RPC failed; curl 92 Stream error in the HTTP/2 framing layer\nremote: Create a pull request for \'mvpfy/x\' on GitHub',
+  };
+
+  it('carries on when the remote branch is the commit that was pushed', async () => {
+    const runner = new ScriptedRunner()
+      .when(/^git push /, dropped)
+      .when(/^git rev-parse HEAD/, { code: 0, stdout: `${sha}\n` })
+      .when(/^git ls-remote origin/, { code: 0, stdout: `${sha}\trefs/heads/mvpfy/x\n` });
+    const git = new Git(runner, new Layout('/tmp/mvpfy-push-test'));
+    await expect(git.push('/tmp/mvpfy-push-test/co', 'mvpfy/x', 'main')).resolves.toBeUndefined();
+  });
+
+  it('still fails when the remote does not hold that commit', async () => {
+    for (const listed of ['', `${'b'.repeat(40)}\trefs/heads/mvpfy/x\n`]) {
+      const runner = new ScriptedRunner()
+        .when(/^git push /, dropped)
+        .when(/^git rev-parse HEAD/, { code: 0, stdout: `${sha}\n` })
+        .when(/^git ls-remote origin/, { code: 0, stdout: listed });
+      const git = new Git(runner, new Layout('/tmp/mvpfy-push-test'));
+      await expect(git.push('/tmp/mvpfy-push-test/co', 'mvpfy/x', 'main')).rejects.toThrow(/push failed/);
+    }
+  });
+});

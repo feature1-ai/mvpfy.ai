@@ -509,7 +509,18 @@ export class Git {
       return { ok: false, unresolved };
     }
     const { paths } = await this.uncommitted(dir);
-    if (paths.length > 0) await this.git(dir, `add -A -- ${paths.map(posixQuote).join(' ')}`);
+    // A file the base deleted arrives as a deletion already in the index
+    // (`D `): in neither index nor tree, so `git add -- path` of it fails
+    // with "pathspec did not match any files" and the whole build is lost.
+    // It is committed as staged; only paths still in the index or on disk
+    // are added (the same rule as commit()).
+    if (paths.length > 0) {
+      const inIndex = new Set(
+        (await this.git(dir, `ls-files -z -- ${paths.map(posixQuote).join(' ')}`)).split('\0').filter(Boolean)
+      );
+      const addable = paths.filter((p) => inIndex.has(p) || fs.existsSync(path.join(dir, p)));
+      if (addable.length > 0) await this.git(dir, `add -A -- ${addable.map(posixQuote).join(' ')}`);
+    }
     const left = await this.conflicted(dir);
     if (left.length > 0) {
       await this.git(dir, 'merge --abort').catch(() => undefined);

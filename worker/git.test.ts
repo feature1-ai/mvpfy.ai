@@ -234,6 +234,22 @@ describe('catching a build up with its base branch (real git)', () => {
     expect(await git.hasUncommittedChanges(tree)).toBe(false);
     expect((await git.catchUp('11111111-1111-4111-8111-111111111111', repo, tree)).outcome).toBe('up_to_date');
   });
+
+  it('finishes a conflicted merge when the base also deleted a file', async () => {
+    const { origin, git, repo, tree } = await setup();
+    sh(origin, 'echo x > gone2.txt && git add gone2.txt && git commit -qm "add gone2"');
+    await git.catchUp('11111111-1111-4111-8111-111111111111', repo, tree);
+    fs.writeFileSync(path.join(tree, 'a.txt'), 'one\nMINE\nthree\n');
+    await git.commit(tree, 'mine', ['a.txt']);
+    sh(origin, 'printf "one\\nTHEIRS\\nthree\\n" > a.txt && git rm -q gone2.txt && git commit -qam theirs');
+    const r = await git.catchUp('11111111-1111-4111-8111-111111111111', repo, tree);
+    expect(r).toMatchObject({ outcome: 'conflicts', conflicts: ['a.txt'] });
+    fs.writeFileSync(path.join(tree, 'a.txt'), 'one\nMINE and THEIRS\nthree\n');
+    const done = await git.concludeMerge(tree, r.conflicts, r.base);
+    expect(done.ok).toBe(true);
+    expect(sh(tree, 'git ls-files gone2.txt').trim()).toBe('');
+    expect(await git.hasUncommittedChanges(tree)).toBe(false);
+  });
 });
 
 describe('a push whose connection dropped after the remote took it', () => {

@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { claudeCommandFor, codexCommandFor, posixShell } from '../shared/agentCommands';
 import { AgentMcpServer, claudeMcpConfig, codexMcpOverride } from '../shared/agentMcp';
+import { AgentUsage, usageFromOutput, usageLine } from '../shared/agentUsage';
 import { agentEnv } from './childEnv';
 import { CommandRunner, CommandResult } from './exec';
 import { RunSession } from '../shared/types';
@@ -31,6 +32,8 @@ export interface AgentOutcome {
    * it said back (shared/chat.ts). Only a conversation reads it.
    */
   output?: string;
+  /** Tokens the run spent, as the agent reported them; absent when it did not. */
+  usage?: AgentUsage;
 }
 
 export interface AgentRunner {
@@ -50,6 +53,8 @@ export interface AgentRunner {
     session?: RunSession;
     signal?: AbortSignal;
     timeoutMs?: number;
+    /** What this run was for, as the run's token table names it ('FEA-US-1 · build'). */
+    step?: string;
   }): Promise<AgentOutcome>;
 }
 
@@ -71,7 +76,11 @@ export function parseQuestions(text: string): string[] {
 export class CliAgentRunner implements AgentRunner {
   constructor(
     private readonly runner: CommandRunner,
-    private readonly env: NodeJS.ProcessEnv = agentEnv()
+    private readonly env: NodeJS.ProcessEnv = agentEnv(),
+    /** Where the run's USAGE line goes: the worker's output, which the cloud reads. */
+    private readonly report: (line: string) => void = (line) => {
+      process.stdout.write(`${line}\n`);
+    }
   ) {}
 
   async run(input: Parameters<AgentRunner['run']>[0]): Promise<AgentOutcome> {
@@ -129,7 +138,16 @@ export class CliAgentRunner implements AgentRunner {
     } catch {
       // No questions file is the ordinary case.
     }
+    const usage = usageFromOutput(input.kind, res.stdout);
+    if (usage) {
+      try {
+        this.report(usageLine(input.step ?? 'agent', input.kind, input.model, usage));
+      } catch {
+        // Counting never stops a build.
+      }
+    }
     return {
+      ...(usage ? { usage } : {}),
       code: res.code,
       cancelled: res.cancelled,
       timedOut: res.timedOut,

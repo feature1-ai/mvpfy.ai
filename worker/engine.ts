@@ -511,6 +511,7 @@ export class ExecutionEngine {
         const outcome = await this.deps.agent.run({
           kind: this.deps.agentKind,
           ...(this.deps.agentModel ? { model: this.deps.agentModel } : {}),
+          step: `${unit.code ?? unit.id} · ${attempt.failure === undefined ? 'build' : `fix ${attempt.number}`}`,
           prompt:
             attempt.failure === undefined
               ? buildPrompt(brief)
@@ -855,7 +856,7 @@ export class ExecutionEngine {
         `Resolving conflicts with the latest ${repo.base_branch} in ${repo.name}`
       );
       this.log(`${repo.name}: conflicts with ${repo.base_branch} in ${merge.conflicts.join(', ')}`);
-      const outcome = await this.askAgent(checkpoint, worktrees, units, questionsFile, signal, (ctx) =>
+      const outcome = await this.askAgent(checkpoint, worktrees, units, questionsFile, signal, 'merge conflicts', (ctx) =>
         buildMergePrompt(ctx, {
           repositoryName: repo.name,
           baseBranch: repo.base_branch,
@@ -904,7 +905,7 @@ export class ExecutionEngine {
         'implementing',
         `Fixing the checks after bringing in ${repo.base_branch} in ${repo.name} (attempt ${attempt} of ${MERGE_REPAIRS})`
       );
-      const outcome = await this.askAgent(checkpoint, worktrees, units, questionsFile, signal, (ctx) =>
+      const outcome = await this.askAgent(checkpoint, worktrees, units, questionsFile, signal, `checks after merge ${attempt}`, (ctx) =>
         buildRepairPrompt(ctx, {
           failure:
             `These failed after the latest ${repo.base_branch} was merged into this branch; they ` +
@@ -943,6 +944,7 @@ export class ExecutionEngine {
     units: Snapshot[],
     questionsFile: string,
     signal: AbortSignal,
+    step: string,
     prompt: (ctx: Parameters<typeof buildPrompt>[0]) => string
   ) {
     const { execution } = checkpoint;
@@ -951,6 +953,7 @@ export class ExecutionEngine {
     return this.deps.agent.run({
       kind: this.deps.agentKind,
       ...(this.deps.agentModel ? { model: this.deps.agentModel } : {}),
+      step,
       prompt: prompt({
         execution,
         worktrees,

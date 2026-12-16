@@ -252,6 +252,7 @@ async function ask(
   const outcome = await deps.agent.run({
     kind: deps.agentKind,
     ...(deps.agentModel ? { model: deps.agentModel } : {}),
+    step: 'chat',
     prompt,
     cwd: workspace,
     agentDir: deps.agentDir,

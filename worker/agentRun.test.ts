@@ -93,3 +93,32 @@ describe('handing the agent Feature1’s MCP server', () => {
     expect(fs.readdirSync(path.join(dir, 'agent'))).toEqual([]);
   });
 });
+
+describe('what a run spent', () => {
+  it('reports the tokens once, named by its step, and returns them', async () => {
+    const lines: string[] = [];
+    const stdout =
+      '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":800,"output_tokens":50}}\n';
+    const runner: CommandRunner = { run: async () => ({ ...ok, stdout }) };
+    const outcome = await new CliAgentRunner(runner, { PATH: '/usr/bin' }, (l) => lines.push(l)).run({
+      ...input('codex'),
+      model: 'gpt-5',
+      step: 'FEA-US-1 · build',
+    });
+    expect(outcome.usage).toEqual({ input: 200, cacheRead: 800, cacheWrite: 0, output: 50 });
+    expect(lines).toEqual([
+      'USAGE {"step":"FEA-US-1 · build","agent":"codex","model":"gpt-5","input":200,"cacheRead":800,"cacheWrite":0,"output":50}',
+    ]);
+  });
+
+  it('says nothing when the agent reported nothing', async () => {
+    const lines: string[] = [];
+    const outcome = await new CliAgentRunner(
+      { run: async () => ok },
+      { PATH: '/usr/bin' },
+      (l) => lines.push(l)
+    ).run(input('claude'));
+    expect(outcome.usage).toBeUndefined();
+    expect(lines).toEqual([]);
+  });
+});

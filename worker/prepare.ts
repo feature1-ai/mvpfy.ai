@@ -183,6 +183,7 @@ export async function prepareCheckout(
       const outcome = await deps.agent.run({
         kind: deps.agentKind,
         ...(deps.agentModel ? { model: deps.agentModel } : {}),
+        step: `setup · ${attempt.failure === undefined ? 'build' : `fix ${attempt.number}`}`,
         prompt,
         cwd: checkout,
         agentDir,

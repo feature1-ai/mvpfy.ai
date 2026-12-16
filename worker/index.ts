@@ -616,6 +616,7 @@ async function writeReview(
     const outcome = await new CliAgentRunner(untrusted, agentEnvironment).run({
       kind: config.agent,
       ...(config.agentModel ? { model: config.agentModel } : {}),
+      step: 'review',
       prompt: reviewPrompt(
         planOf(execution.snapshot),
         repos.map((r) => ({
@@ -1610,6 +1611,7 @@ export async function askCommand(id: string): Promise<number> {
   const outcome = await new CliAgentRunner(untrusted, agentEnvironment).run({
     kind: config.agent,
     ...(config.agentModel ? { model: config.agentModel } : {}),
+    step: 'answer',
     prompt: askPrompt(question, map, folders, outFile),
     cwd: checkout,
     agentDir: path.join(dir, `${id}.agent`),

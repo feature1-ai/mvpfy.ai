@@ -19,7 +19,7 @@ import {
 import { Feature1Transport, withRetry } from './transport';
 import { ExecutionCheckpoint, ExecutionStore, RepositoryCheckpoint } from './store';
 import { Layout, executionBranch } from './layout';
-import { Git, GitError, parseGitHubRepo } from './git';
+import { Git, GitError, gitFailureText, parseGitHubRepo } from './git';
 import { Verifier, VerificationResult, canReport } from './verify';
 import { PullRequests, pullRequestBody } from './prs';
 import { AgentKind, AgentRunner } from './agentRun';
@@ -306,7 +306,7 @@ export class ExecutionEngine {
       } catch (error) {
         row.prepared = false;
         row.error = this.deps.redactor.line(
-          error instanceof GitError ? error.failure.message : (error as Error).message
+          gitFailureText(error)
         );
       }
       this.deps.store.save(checkpoint, this.now());
@@ -738,7 +738,7 @@ export class ExecutionEngine {
         if (sha) row.headCommit = sha;
       } catch (error) {
         row.error = `Could not commit the work in this repository: ${this.deps.redactor.line(
-          (error as Error).message
+          gitFailureText(error)
         )}`;
         this.log(`${repositoryId}: ${row.error}`);
       }
@@ -837,7 +837,7 @@ export class ExecutionEngine {
       this.log(
         `${repo.name}: could not bring in the latest ${repo.base_branch}, handing over as built: ` +
           this.deps.redactor.line(
-            error instanceof GitError ? error.failure.message : (error as Error).message
+            gitFailureText(error)
           )
       );
       return 'unchanged';
@@ -1054,7 +1054,7 @@ export class ExecutionEngine {
           row.error = this.deps.redactor.line(
             `Could not update the open pull request ${continuing.url}: its branch ${continuing.branch} ` +
               `changed after this build started, or the push was refused ` +
-              `(${error instanceof GitError ? error.failure.message : (error as Error).message}). ` +
+              `(${gitFailureText(error)}). ` +
               `Nothing was replaced and no new pull request was opened; run it again to build on the latest`
           );
           this.deps.store.save(checkpoint, this.now());
@@ -1113,7 +1113,7 @@ export class ExecutionEngine {
     } catch (error) {
       if (error instanceof StaleAttemptError) throw error;
       row.error = this.deps.redactor.line(
-        error instanceof GitError ? error.failure.message : (error as Error).message
+        gitFailureText(error)
       );
       this.deps.store.save(checkpoint, this.now());
       return `${repo.name}: ${row.error}.`;

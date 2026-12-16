@@ -126,6 +126,40 @@ export class GitError extends Error {
   }
 }
 
+/**
+ * Git's output with the reason first. A push GitHub refuses prints its
+ * "Create a pull request … visiting" lines before the line that says why,
+ * so a message cut to length kept the advert and lost the reason.
+ */
+export function gitReason(output: string): string {
+  const lines = output
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .filter(
+      (l) =>
+        !/^remote:\s*$/.test(l) &&
+        !/^remote:\s*Create a pull request for/i.test(l) &&
+        !/^remote:\s*https?:\/\/\S+\/pull\/new\//.test(l)
+    );
+  const reason = (l: string) => /^(fatal|error):|^!|\[(remote )?rejected\]|^remote:\s*error/i.test(l);
+  return [...lines.filter(reason), ...lines.filter((l) => !reason(l))].join(' | ');
+}
+
+/**
+ * What went wrong, in words a person can act on: the command, its exit code
+ * and the end of what git printed. "git add failed" alone left a failed
+ * build with nothing to go on. Not redacted here; the caller redacts.
+ */
+export function gitFailureText(error: unknown, limit = 600): string {
+  if (!(error instanceof GitError)) return error instanceof Error ? error.message : String(error);
+  const { command, code } = error.failure;
+  const message = gitReason(error.failure.message);
+  const said = message.length > limit ? `${message.slice(0, limit)}…` : message;
+  const cmd = command.length > 160 ? `${command.slice(0, 160)}…` : command;
+  return `${error.message} (${cmd}, exit ${code ?? 'none'})${said ? `: ${said}` : ''}`;
+}
+
 export class Git {
   /**
    * How to empty a checkout the worker cannot: one where a product's own

@@ -280,3 +280,22 @@ describe('a push whose connection dropped after the remote took it', () => {
     }
   });
 });
+
+describe('saying why git refused', () => {
+  it("puts a rejected push's reason before GitHub's pull request advert", async () => {
+    const { gitReason } = await import('./git');
+    const out = [
+      'remote: ',
+      "remote: Create a pull request for 'mvpfy/x' on GitHub by visiting:",
+      'remote:      https://github.com/o/r/pull/new/mvpfy/x',
+      'remote: ',
+      'To https://github.com/o/r',
+      ' ! [remote rejected] mvpfy/x -> mvpfy/x (refusing to allow an OAuth App to create or update workflow)',
+      "error: failed to push some refs to 'https://github.com/o/r'",
+    ].join('\n');
+    const reason = gitReason(out);
+    expect(reason.startsWith('! [remote rejected] mvpfy/x -> mvpfy/x (refusing')).toBe(true);
+    expect(reason).not.toMatch(/Create a pull request|pull\/new/);
+    expect(reason).toMatch(/To https:\/\/github.com\/o\/r$/);
+  });
+});

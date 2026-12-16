@@ -6,7 +6,7 @@ import { AgentOutcome, AgentRunner } from './agentRun';
 import { ExecutionCredentialSession } from './credentials';
 import { ExecutionEngine } from './engine';
 import { FakeFeature1 } from './fakeFeature1';
-import { Git } from './git';
+import { Git, GitError } from './git';
 import { Layout } from './layout';
 import { PullRequests, PullRequestTarget } from './prs';
 import { PullRequestRecord } from './prs';
@@ -87,7 +87,13 @@ export class FakeGit {
 
   async commit(dir: string, _message: string, paths: string[]): Promise<string | null> {
     const id = this.idOf(dir);
-    if (this.failCommit.has(id)) throw new Error('nothing to commit, working tree clean');
+    if (this.failCommit.has(id)) {
+      throw new GitError('git add failed', {
+        command: 'git add -- src/a.ts',
+        code: 128,
+        message: "fatal: Unable to create '/w/.git/index.lock': File exists.",
+      });
+    }
     if (paths.length === 0) return null;
     if (!this.leavesDirt.has(id)) this.changes.set(id, []);
     const sha = SHA(String(++this.commitCounter % 10));

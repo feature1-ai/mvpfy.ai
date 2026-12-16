@@ -812,6 +812,8 @@ describe('deciding whether a repository changed', () => {
     expect(h.prs.creates).toHaveLength(0);
     expect(Object.keys(h.transport.resultsOf(claimed.id))).toHaveLength(0);
     expect(h.transport.progressCalls.at(-1)?.body.message).toMatch(/[Cc]ould not commit/);
+    // Why git refused, not only that it did.
+    expect(h.transport.progressCalls.at(-1)?.body.message).toMatch(/exit 128.*index\.lock/);
   });
 
   it('refuses to push a branch that is missing work left in the checkout', async () => {

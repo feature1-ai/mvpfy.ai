@@ -1,3 +1,4 @@
+import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { StaleAttemptError } from '../shared/runner/contract';
@@ -532,6 +533,42 @@ describe('blocked', () => {
     expect(h.prs.creates).toHaveLength(0);
   });
 
+  it('keeps what the agent wrote before asking on this build’s own branch', async () => {
+    // 16 Dec: a rework that stopped to ask after three attempts removed its
+    // checkouts and its work with them. Now it is committed and pushed to the
+    // build's branch first, and the message says where; nothing is opened.
+    const { claimed, checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    h.agent.outcomes = [{ questions: ['Should the failing tests on main block this?'] }];
+    const ending = await h.engine.run(checkpoint, never);
+    expect(ending).toBe('blocked');
+    expect(h.git.pushes.map((p) => p.branch)).toEqual([`mvpfy/${claimed.id}`]);
+    const message = h.transport.progressCalls.at(-1)?.body.message ?? '';
+    expect(message).toContain('1. Should the failing tests on main block this?');
+    expect(message).toContain(`kept, not checked, on branch mvpfy/${claimed.id}`);
+    expect(h.prs.creates).toHaveLength(0);
+  });
+
+  it('pushes nothing and says nothing about kept work when the agent changed nothing', async () => {
+    const { checkpoint } = await start(standaloneStoryExecution());
+    h.agent.outcomes = [{ questions: ['Which provider?'] }];
+    await h.engine.run(checkpoint, never);
+    expect(h.git.pushes).toHaveLength(0);
+    expect(h.transport.progressCalls.at(-1)?.body.message).not.toMatch(/kept/);
+  });
+
+  it('still asks when keeping the work fails to push', async () => {
+    const { checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    h.git.failPush.add(IDS.repoApi);
+    h.agent.outcomes = [{ questions: ['Which provider?'] }];
+    const ending = await h.engine.run(checkpoint, never);
+    expect(ending).toBe('blocked');
+    const message = h.transport.progressCalls.at(-1)?.body.message ?? '';
+    expect(message).toContain('1. Which provider?');
+    expect(message).not.toMatch(/kept/);
+  });
+
   it('carries a previous answer into the next attempt’s prompt', async () => {
     // Otherwise the worker asks the same question twice, which is the
     // fastest way to make somebody stop answering.
@@ -542,6 +579,22 @@ describe('blocked', () => {
     await h.engine.run(checkpoint, never);
     expect(h.agent.runs[0].prompt).toContain('Use Stripe, and only Stripe.');
     expect(h.agent.runs[0].prompt).toMatch(/what the product manager answered/);
+  });
+});
+
+describe('notes for the pull request', () => {
+  it('puts the agent’s notes file in the description it opens', async () => {
+    const { claimed, checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    h.agent.onRun = () => {
+      const dir = h.layout.agentDir(claimed.tenant_id, claimed.id);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'mvpfy-pr-notes.md'), '| Old | Now |\n| --- | --- |\n| Spec | What tab |\n');
+    };
+    const ending = await h.engine.run(checkpoint, never);
+    expect(ending).toBe('ready_for_testing');
+    expect(h.prs.bodies.at(-1)).toContain('### Notes from the build');
+    expect(h.prs.bodies.at(-1)).toContain('| Spec | What tab |');
   });
 });
 

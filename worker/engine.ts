@@ -35,6 +35,7 @@ import {
 import { readGuidance } from './guidance';
 import { requestedLinkSettings } from './linkSettings';
 import { mergeSameCause, reportedSameCause } from './sameCause';
+import { notesFileFor, readNotes } from './prNotes';
 import { RepositoryChecks, failureBrief, failureSummary } from './checks';
 import { UnitDriver, runUnits } from '../shared/unitRunner';
 
@@ -527,10 +528,16 @@ export class ExecutionEngine {
         if (outcome.cancelled || signal.aborted) return cancelled();
         if (outcome.questions.length > 0) {
           // Feature1 takes one message, and a person reads it. Numbered, so
-          // the answer can address them one at a time.
-          return stop(
-            this.blocked(checkpoint, outcome.questions.map((q, i) => `${i + 1}. ${q}`).join(' '))
-          );
+          // the answer can address them one at a time. What the agent wrote
+          // before asking is committed and pushed to this build's branch
+          // first: the checkouts are removed when the run ends, and a build
+          // that stopped to ask used to take its work with it (16 Dec, a
+          // three-attempt rework lost that way).
+          noteTouched(unit, await this.commitUnit(checkpoint, worktrees, unit));
+          this.deps.store.save(checkpoint, this.now());
+          const kept = await this.keepBlockedWork(checkpoint, worktrees);
+          const asked = outcome.questions.map((q, i) => `${i + 1}. ${q}`).join(' ');
+          return stop(this.blocked(checkpoint, kept ? `${asked} ${kept}` : asked));
         }
         if (outcome.code !== 0 || outcome.timedOut) {
           // An agent that crashed or ran out of time did not finish the unit.
@@ -563,6 +570,8 @@ export class ExecutionEngine {
         for (const setting of requestedLinkSettings(outcome.tail)) {
           this.log(`link setting: ${setting.key}=${setting.value}`);
         }
+        const notes = readNotes(notesFileFor(questionsFile), (t) => this.deps.redactor.redact(t));
+        if (notes) checkpoint.prNotes = notes;
         const sameCause = reportedSameCause(outcome.tail);
         if (sameCause.length) {
           checkpoint.sameCause = mergeSameCause(checkpoint.sameCause, sameCause);
@@ -744,6 +753,47 @@ export class ExecutionEngine {
    * whoever made the commits — the worker, or an agent that ignored the
    * instruction not to.
    */
+  /**
+   * Push what a build that stopped to ask has committed, so it is not lost
+   * when the checkouts are removed. Only this build's own branch, never a
+   * pull request's branch and never the base: nothing is opened or reported,
+   * and the work is not verified. Returns one sentence naming where the work
+   * is, or '' when there was nothing to keep. Never throws: a push that fails
+   * is logged and the question still goes out.
+   */
+  private async keepBlockedWork(
+    checkpoint: ExecutionCheckpoint,
+    worktrees: Record<string, string>
+  ): Promise<string> {
+    const { execution } = checkpoint;
+    const branch = executionBranch(execution.id);
+    const kept: string[] = [];
+    for (const [repositoryId, tree] of Object.entries(worktrees)) {
+      try {
+        const repo = authorisedRepository(execution, repositoryId);
+        const row = this.deps.store.repository(checkpoint, repositoryId);
+        const baseCommit =
+          row.baseCommit ?? (await this.deps.git.baseCommit(execution.tenant_id, repo));
+        if (!(await this.changedSince(tree, baseCommit))) continue;
+        this.assertLive(`keeping the work in ${repo.name}`);
+        await this.deps.git.push(tree, branch, repo.base_branch);
+        kept.push(repo.name);
+      } catch (err) {
+        // A superseded attempt must stop, not carry on to report a question.
+        if (err instanceof StaleAttemptError) throw err;
+        this.log(
+          `${execution.id}: could not keep the work in ${repositoryId} before stopping: ` +
+            (err instanceof Error ? err.message : String(err))
+        );
+      }
+    }
+    if (kept.length === 0) return '';
+    return (
+      `The work so far is kept, not checked, on branch ${branch} in ${kept.join(', ')}; ` +
+      'no pull request was opened.'
+    );
+  }
+
   private async changedSince(tree: string, baseCommit: string): Promise<boolean> {
     const head = await this.deps.git.headCommit(tree);
     return head !== baseCommit;
@@ -1037,6 +1087,7 @@ export class ExecutionEngine {
             ...(r.reason ? { reason: r.reason } : {}),
           })),
           ...(checkpoint.sameCause?.length ? { sameCause: checkpoint.sameCause } : {}),
+          ...(checkpoint.prNotes ? { notes: checkpoint.prNotes } : {}),
         });
       const pr = await this.deps.pullRequests.ensure({
         worktree: tree,

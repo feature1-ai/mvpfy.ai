@@ -1,3 +1,4 @@
+import { notesFileFor } from './prNotes';
 import { AcceptanceCriterion, Execution, Snapshot } from '../shared/runner/contract';
 import { workKindOf } from './feature1Reader';
 
@@ -205,6 +206,11 @@ const HARD_RULES = (questionsFile: string) =>
     '  feature flag around what you built, say — do not change that default. Name it in',
     '  your last message, one per line, as TEST_LINK_SETTING KEY=value, and the test link',
     '  for this change will be started with it. Never name a secret this way.',
+    '• The pull request description is written by the worker, and anything you put in it',
+    '  is replaced. When the requirements ask for something in the pull request (a table,',
+    '  before-and-after counts, a list of what was deleted and why), write it as Markdown to',
+    `  ${notesFileFor(questionsFile)}; it is placed in the description under "Notes from`,
+    '  the build". Never write a credential there.',
     '• Do not ask for confirmation: nobody is at the screen. If you are genuinely blocked',
     `  on something only a person can answer, write numbered questions to ${questionsFile}`,
     '  and stop. Those reach the product manager, who can answer and retry. A',

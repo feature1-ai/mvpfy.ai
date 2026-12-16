@@ -354,6 +354,8 @@ export function pullRequestBody(input: {
   verification: Array<{ name: string; outcome: string; reason?: string }>;
   /** Other places with the same cause, reported by the agent and not fixed here. */
   sameCause?: string[];
+  /** The agent's own notes for reviewers (prNotes.ts): tables, counts, lists. */
+  notes?: string;
 }): string {
   const criteria = input.acceptanceCriteria.length
     ? input.acceptanceCriteria.map((ac) => `- ${ac.text}`).join('\n')
@@ -383,6 +385,7 @@ export function pullRequestBody(input: {
     ...(input.sameCause?.length
       ? [...sameCauseSection(input.sameCause, '### Same cause, not fixed here'), '']
       : []),
+    ...(input.notes?.trim() ? ['### Notes from the build', '', input.notes.trim(), ''] : []),
     `<sub>execution \`${input.executionId}\` · requirements \`${input.requirementsRevision}\`</sub>`,
     '',
   ].join('\n');

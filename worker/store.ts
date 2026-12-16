@@ -74,6 +74,8 @@ export interface ExecutionCheckpoint {
   lastMessage?: string;
   /** Other places the agent found with the same cause as the bug, not fixed here. */
   sameCause?: string[];
+  /** The agent's notes for the pull request description (prNotes.ts), latest wins. */
+  prNotes?: string;
 }
 
 export function freshCheckpoint(execution: Execution, now = new Date()): ExecutionCheckpoint {

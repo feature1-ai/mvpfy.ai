@@ -19,7 +19,7 @@ import {
 import { Feature1Transport, withRetry } from './transport';
 import { ExecutionCheckpoint, ExecutionStore, RepositoryCheckpoint } from './store';
 import { Layout, executionBranch } from './layout';
-import { Git, GitError, gitFailureText, parseGitHubRepo } from './git';
+import { Git, gitFailureText, parseGitHubRepo } from './git';
 import { Verifier, VerificationResult, canReport } from './verify';
 import { PullRequests, pullRequestBody } from './prs';
 import { AgentKind, AgentRunner } from './agentRun';

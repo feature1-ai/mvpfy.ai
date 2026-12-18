@@ -35,6 +35,9 @@ FROM ${NODE_IMAGE}
 # python3, make and g++ build a dependency's native module when no prebuilt
 # one fits (bcrypt on linux/arm64 has none): without them `npm ci` fails in
 # the sandbox and a repository's tests never start.
+# chromium (with fonts-liberation, so text has real widths) is for a
+# repository's `test:layout` check (worker/discovery.ts): it measures pages in
+# a real browser. Found at CHROMIUM_PATH; Playwright takes it as executablePath.
 # Talisman scans what a build adds for secrets (worker/verify.ts secretsStep).
 # A pinned release checked against its published sha256, not whatever is
 # latest: raise the version and both sums together.
@@ -44,6 +47,7 @@ ARG TALISMAN_SHA256_ARM64=ca706f428a45d7a4ed3cc5c3cf7b3e5b0dfce6f2f584000a117d0d
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git openssh-client tini python3 make g++ bubblewrap \
+      chromium fonts-liberation \
  && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
       -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
@@ -73,6 +77,8 @@ RUN apt-get update \
 # while looking as if it did. Raise these deliberately (or --build-arg them).
 ARG CLAUDE_CODE_VERSION=2.1.325
 ARG CODEX_VERSION=0.169.0
+ENV CHROMIUM_PATH=/usr/bin/chromium
+
 RUN npm install -g \
       @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
       @openai/codex@${CODEX_VERSION} \

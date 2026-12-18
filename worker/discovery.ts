@@ -179,6 +179,21 @@ function checksIn(
         optional: true,
       });
     }
+    // A page check in a real browser (Chromium is at $CHROMIUM_PATH in the
+    // worker image). Named apart from `test` because it is slower and needs
+    // the browser; a team opts in by adding the script. Not optional: a page
+    // that breaks its layout fails the build like a failing test. A script
+    // that cannot find a browser should exit 127, which reads as "could not
+    // run" rather than as a pass.
+    const layout = scripts['test:layout'];
+    if (layout && !rewritesFiles(layout)) {
+      found.push({
+        id: id('layout'),
+        kind: 'test',
+        name: `${runner} run test:layout${where}`,
+        command: `${cd}${install}${run('test:layout')}`,
+      });
+    }
     return found;
   }
 

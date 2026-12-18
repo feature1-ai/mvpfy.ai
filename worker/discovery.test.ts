@@ -110,6 +110,19 @@ describe('finding checks nobody named', () => {
     expect(summary()).toEqual(['npm test', 'npm run lint (optional)']);
   });
 
+  it('runs a test:layout script as a required check, in its own part', () => {
+    files({
+      'frontend/package.json': JSON.stringify({
+        scripts: { test: 'vitest run', 'test:layout': 'node scripts/layout-sweep.mjs --start' },
+      }),
+      'frontend/package-lock.json': '{}',
+    });
+    const layout = discoverChecks(root).find((c) => c.name === 'npm run test:layout in frontend');
+    expect(layout).toMatchObject({ id: 'discovered-layout-frontend', kind: 'test' });
+    expect(layout?.optional).toBeUndefined();
+    expect(layout?.command).toMatch(/^cd 'frontend' && .*npm run test:layout --silent$/);
+  });
+
   it('runs a monorepo from its root when the root has a test script, and not again per package', () => {
     files({
       'package.json': JSON.stringify({ workspaces: ['apps/*'], scripts: { test: 'turbo test' } }),

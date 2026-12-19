@@ -190,6 +190,7 @@ async function assemble(
     agentKind: config.agent,
     unitAttempts: config.unitAttempts,
     credentials,
+    planned: true,
     ...(config.agentModel ? { agentModel: config.agentModel } : {}),
     log,
   });

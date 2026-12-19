@@ -27,11 +27,20 @@ import { Redactor } from './redact';
 import { CredentialSession } from './credentials';
 import {
   buildMergePrompt,
+  buildPlanPrompt,
   buildPrompt,
   buildRepairPrompt,
   commitMessageFor,
   criterionText,
 } from './prompt';
+import {
+  BuildPlan,
+  fallbackPlan,
+  groupUnits,
+  membersOf,
+  readPlan,
+  readPlanFile,
+} from './buildPlan';
 import { readGuidance } from './guidance';
 import { requestedLinkSettings } from './linkSettings';
 import { mergeSameCause, reportedSameCause } from './sameCause';
@@ -82,6 +91,12 @@ export interface EngineDeps {
    * the worker runs on whatever its operator configured, as it always has.
    */
   credentials?: CredentialSession;
+  /**
+   * Plan a feature's stories into groups first (buildPlan.ts), build a group
+   * per session with quick checks on what it changed, and run the full suite
+   * once at the end. Off, every story is its own session, checked in full.
+   */
+  planned?: boolean;
   log?: (message: string) => void;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
@@ -97,6 +112,8 @@ export const DEFAULT_UNIT_ATTEMPTS = 3;
 /** How a story is named to a person: its code and its title. */
 /** Tries the agent gets at checks that fail only after the base was merged in. */
 const MERGE_REPAIRS = 2;
+/** Tries the agent gets at the full suite, run once the whole feature is built. */
+const FULL_CHECK_REPAIRS = 2;
 
 /** Files whose change means dependencies have to be installed again. */
 const MANIFEST =
@@ -331,12 +348,28 @@ export class ExecutionEngine {
       );
     }
 
-    // -- implement ----------------------------------------------------------
-    const units = unitsOf(execution);
+    // -- plan ---------------------------------------------------------------
     const questionsFile = path.join(
       this.deps.layout.agentDir(execution.tenant_id, execution.id),
       'mvpfy-questions.md'
     );
+    const stories = unitsOf(execution);
+    if (this.deps.planned && stories.length > 1 && !checkpoint.plan) {
+      if (signal.aborted) return this.finish(checkpoint, 'cancelled', 'Cancelled part-way');
+      checkpoint.plan = await this.planBuild(checkpoint, worktrees, stories, questionsFile, signal);
+      this.deps.store.save(checkpoint, this.now());
+    }
+    if (checkpoint.plan) {
+      // One line, read by mvpfy cloud to show the plan beside the build.
+      this.deps.log?.(`build plan: ${this.deps.redactor.redact(JSON.stringify(checkpoint.plan))}`);
+    }
+
+    // -- implement ----------------------------------------------------------
+    // Grouped as planned: stories that touch the same code in one session.
+    const units = checkpoint.plan ? groupUnits(checkpoint.plan, stories) : stories;
+    // With more than one unit, each gets quick checks (what it changed) and
+    // the full suite runs once at the end; with one, its checks are the full ones.
+    const quick = Boolean(this.deps.planned) && units.length > 1;
     // One story at a time, each checked before the next is started. See
     // shared/unitRunner.ts for why: a failure found now is about one story,
     // and a failure found after the fifth is about all of them.
@@ -349,11 +382,14 @@ export class ExecutionEngine {
     );
     const built = await runUnits<Snapshot, Ending>(
       units,
-      this.unitDriver({ checkpoint, worktrees, units, questionsFile, checks, signal }),
+      this.unitDriver({ checkpoint, worktrees, units, questionsFile, checks, signal, quick }),
       {
-        isDone: (unit) => checkpoint.completedUnits.includes(unit.id),
+        // By story, so a resumed build — planned again or not — skips what is built.
+        isDone: (unit) => membersOf(unit).every((m) => checkpoint.completedUnits.includes(m.id)),
         markDone: (unit) => {
-          checkpoint.completedUnits.push(unit.id);
+          for (const m of membersOf(unit)) {
+            if (!checkpoint.completedUnits.includes(m.id)) checkpoint.completedUnits.push(m.id);
+          }
           this.deps.store.save(checkpoint, this.now());
         },
       },
@@ -378,6 +414,19 @@ export class ExecutionEngine {
         `${unitLabel(built.unit)}: its checks were still failing after ${tries}. ${why}` +
           'The work so far is kept for a retry; no pull request was opened.'
       );
+    }
+
+    // -- the full suite, once ----------------------------------------------
+    if (quick) {
+      const full = await this.checkWholeBuild(
+        checkpoint,
+        worktrees,
+        units,
+        questionsFile,
+        checks,
+        signal
+      );
+      if (full !== 'passed') return full;
     }
 
     // -- catch up -----------------------------------------------------------
@@ -466,8 +515,12 @@ export class ExecutionEngine {
     questionsFile: string;
     checks: RepositoryChecks;
     signal: AbortSignal;
+    /** Check only what each unit changed; the full suite runs at the end. */
+    quick?: boolean;
   }): UnitDriver<Snapshot, Ending> {
-    const { checkpoint, worktrees, units, questionsFile, checks, signal } = run;
+    const { checkpoint, worktrees, units, questionsFile, checks, signal, quick } = run;
+    // Where each unit started, per repository: its quick checks cover what it changed since.
+    const startedAt = new Map<string, Record<string, string>>();
     const { execution } = checkpoint;
     const stop = async (ending: Promise<Ending>) => ({ kind: 'stop' as const, stop: await ending });
     const cancelled = () => stop(this.finish(checkpoint, 'cancelled', 'Cancelled part-way'));
@@ -485,7 +538,16 @@ export class ExecutionEngine {
       work: async (unit, attempt) => {
         if (signal.aborted) return cancelled();
         const label = unitLabel(unit);
-        const position = `${units.indexOf(unit) + 1} of ${units.length}`;
+        const grouped = units.some((u) => membersOf(u).length > 1);
+        const position = `${grouped ? 'group ' : ''}${units.indexOf(unit) + 1} of ${units.length}`;
+        if (quick && !startedAt.has(unit.id)) {
+          const heads: Record<string, string> = {};
+          for (const [repositoryId, tree] of Object.entries(worktrees)) {
+            const head = await this.deps.git.headCommit(tree).catch(() => null);
+            if (head) heads[repositoryId] = head;
+          }
+          startedAt.set(unit.id, heads);
+        }
         // Both are the implementing stage as far as Feature1 is concerned: a
         // stage may not move backwards, and fixing a story is still building it.
         await this.stage(
@@ -597,7 +659,20 @@ export class ExecutionEngine {
         for (const repositoryId of Object.keys(worktrees)) {
           if (!touched.has(repositoryId)) continue;
           if (signal.aborted) return cancelled();
-          const results = await checks.verify(repositoryId, worktrees, signal);
+          const since = quick ? startedAt.get(unit.id)?.[repositoryId] : undefined;
+          const tree = worktrees[repositoryId];
+          const changed =
+            since && tree
+              ? await this.deps.git
+                  .changedBetween(tree, since, await this.deps.git.headCommit(tree))
+                  .catch(() => undefined)
+              : undefined;
+          const results = await checks.verify(
+            repositoryId,
+            worktrees,
+            signal,
+            since ? { since, ...(changed ? { changed } : {}) } : undefined
+          );
           const repositoryName = authorisedRepository(execution, repositoryId).name;
           // Checks found but none could start. Not a pass: a story counted as
           // checked when nothing ran would go to the next, and the next, and
@@ -798,6 +873,132 @@ export class ExecutionEngine {
   private async changedSince(tree: string, baseCommit: string): Promise<boolean> {
     const head = await this.deps.git.headCommit(tree);
     return head !== baseCommit;
+  }
+
+  /**
+   * Ask the agent how to build a feature's stories: which go together, and
+   * which wait on which (buildPlan.ts). Read-only for the agent; whatever it
+   * writes, the plan is checked, and the plain one used when it does not hold.
+   */
+  private async planBuild(
+    checkpoint: ExecutionCheckpoint,
+    worktrees: Record<string, string>,
+    stories: Snapshot[],
+    questionsFile: string,
+    signal: AbortSignal
+  ): Promise<BuildPlan> {
+    const { execution } = checkpoint;
+    const planFile = path.join(
+      this.deps.layout.agentDir(execution.tenant_id, execution.id),
+      'mvpfy-plan.json'
+    );
+    await this.stage(
+      checkpoint,
+      'implementing',
+      `Planning how to build its ${stories.length} stories`
+    );
+    try {
+      const outcome = await this.askAgent(
+        checkpoint,
+        worktrees,
+        [execution.snapshot],
+        questionsFile,
+        signal,
+        'plan',
+        (ctx) => buildPlanPrompt(ctx, planFile)
+      );
+      if (outcome.cancelled || signal.aborted) {
+        return fallbackPlan(stories, 'Planning was cancelled.');
+      }
+      const plan = readPlan(readPlanFile(planFile), stories);
+      if (plan.note)
+        this.log(
+          `${execution.id}: build plan not usable (${plan.note}); building in Feature1's order`
+        );
+      return plan;
+    } catch (error) {
+      if (error instanceof CancellationRequested || error instanceof StaleAttemptError) throw error;
+      return fallbackPlan(stories, `Planning failed: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * The full suite on everything the build changed, once every unit is built
+   * and passed its quick checks. A failure goes to the agent with the whole
+   * feature in view, a bounded number of times; still failing, nothing is
+   * published, as when a story's own checks cannot be made to pass.
+   */
+  private async checkWholeBuild(
+    checkpoint: ExecutionCheckpoint,
+    worktrees: Record<string, string>,
+    units: Snapshot[],
+    questionsFile: string,
+    checks: RepositoryChecks,
+    signal: AbortSignal
+  ): Promise<'passed' | Ending> {
+    const { execution } = checkpoint;
+    const failing = async () => {
+      const out: Array<{ repositoryName: string; result: VerificationResult }> = [];
+      for (const repositoryId of Object.keys(worktrees)) {
+        const row = this.deps.store.repository(checkpoint, repositoryId);
+        const tree = worktrees[repositoryId];
+        if (!tree || !row.baseCommit || !(await this.changedSince(tree, row.baseCommit))) continue;
+        const repositoryName = authorisedRepository(execution, repositoryId).name;
+        for (const result of await checks.verify(repositoryId, worktrees, signal)) {
+          if (result.outcome === 'failed' && !result.optional) out.push({ repositoryName, result });
+        }
+      }
+      return out;
+    };
+    await this.stage(checkpoint, 'implementing', 'Running the full checks on the whole feature');
+    let failures = await failing();
+    for (let attempt = 1; failures.length > 0 && attempt <= FULL_CHECK_REPAIRS; attempt += 1) {
+      if (signal.aborted) return this.finish(checkpoint, 'cancelled', 'Cancelled part-way');
+      this.log(
+        `${execution.id}: the full checks failed (${failures.map((f) => `${f.repositoryName} ${f.result.name}`).join(', ')})`
+      );
+      await this.stage(
+        checkpoint,
+        'implementing',
+        `Fixing the full checks on the whole feature (attempt ${attempt} of ${FULL_CHECK_REPAIRS})`
+      );
+      // The whole feature in view: every story, each to its own criteria.
+      const whole: Snapshot = {
+        ...execution.snapshot,
+        id: `group:${execution.snapshot.id}`,
+        stories: execution.snapshot.stories ?? [],
+      };
+      const outcome = await this.askAgent(
+        checkpoint,
+        worktrees,
+        [whole],
+        questionsFile,
+        signal,
+        `full checks ${attempt}`,
+        (ctx) =>
+          buildRepairPrompt(ctx, {
+            failure:
+              'Every story is built and passed the checks on what it changed. The full suite, run ' +
+              'now on the whole feature, did not pass:\n\n' +
+              failureBrief(failures),
+            attempt,
+            of: FULL_CHECK_REPAIRS,
+          })
+      );
+      if (outcome.cancelled || signal.aborted)
+        return this.finish(checkpoint, 'cancelled', 'Cancelled part-way');
+      await this.commitUnit(checkpoint, worktrees, units[units.length - 1] ?? execution.snapshot);
+      failures = await failing();
+    }
+    if (failures.length === 0) return 'passed';
+    return this.finish(
+      checkpoint,
+      'failed',
+      `The full checks still failed once the whole feature was built: ${this.deps.redactor.line(
+        failureSummary(failures),
+        600
+      )} The work so far is kept for a retry; no pull request was opened.`
+    );
   }
 
   /**

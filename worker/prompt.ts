@@ -1,3 +1,4 @@
+import { MAX_GROUP, membersOf } from './buildPlan';
 import { notesFileFor } from './prNotes';
 import { AcceptanceCriterion, Execution, Snapshot } from '../shared/runner/contract';
 import { workKindOf } from './feature1Reader';
@@ -280,6 +281,36 @@ export function buildPrompt(ctx: PromptContext): string {
   // One story of a feature, with the feature's own criteria kept in view so
   // the traceability survives into the pull request.
   const stories = snapshot.stories ?? [];
+  const group = membersOf(unit);
+  if (group.length > 1) {
+    // Stories the build plan put together: they touch the same code, so one
+    // session builds them, each still to its own criteria.
+    return [
+      ...header,
+      `The feature: ${snapshot.title ?? 'Untitled feature'}`,
+      snapshot.description ? `\n${snapshot.description}\n` : '',
+      'The feature is done when:',
+      criteriaBlock(snapshot.acceptanceCriteria),
+      '',
+      `You are building ${group.length} of its ${stories.length} stories now, together, because they touch the same code:`,
+      ...group.flatMap((story) => [
+        '',
+        `${story.code ?? story.id} — ${story.title ?? 'Untitled story'}`,
+        story.description ? `\n${story.description}\n` : '',
+        'This story is done when:',
+        criteriaBlock(story.acceptanceCriteria),
+        ...feedbackBlock(story.feedback),
+      ]),
+      '',
+      "Build these stories and nothing else. The feature's other stories are other runs, and",
+      'work done here that belongs to them makes the review harder rather than easier.',
+      'Write tests for what you build. While you work, run the tests nearest what you',
+      'changed; the worker runs the full suite once the whole feature is built.',
+      '',
+      HARD_RULES(ctx.questionsFile),
+      '',
+    ].join('\n');
+  }
   const position = stories.findIndex((s) => s.id === unit.id) + 1;
   return [
     ...header,
@@ -362,7 +393,7 @@ export function buildMergePrompt(
     '',
     'Resolve every conflict in those files.',
     `• Keep both sides. What came from ${merge.baseBranch} is other people's finished work: keep`,
-    '  it, and fit this branch\'s change around it. Do not drop either side to make a conflict go',
+    "  it, and fit this branch's change around it. Do not drop either side to make a conflict go",
     '  away. Where both changed the same lines, write the version that does what both meant.',
     '• Leave no conflict markers (<<<<<<<, =======, >>>>>>>) anywhere.',
     '• Change nothing else beyond what the merged code needs to work together (an import, a',
@@ -385,6 +416,52 @@ export function buildMergePrompt(
  */
 export function commitMessageFor(execution: Execution, unit: Snapshot): string {
   const code = unit.code ?? execution.snapshot.code ?? unit.id;
-  const title = unit.title ?? execution.snapshot.title ?? 'Implementation';
+  const full = unit.title ?? execution.snapshot.title ?? 'Implementation';
+  // A group's title is its stories' titles; a subject line stays readable.
+  const title = full.length > 120 ? `${full.slice(0, 117).trimEnd()}…` : full;
   return `${code}: ${title}\n\nmvpfy-execution: ${execution.id}`;
+}
+
+/**
+ * The brief for planning a feature's build: which stories go together, and
+ * which wait on which. Read-only: the agent writes one JSON file and changes
+ * nothing in the checkouts.
+ */
+export function buildPlanPrompt(ctx: PromptContext, planFile: string): string {
+  const { execution } = ctx;
+  const snapshot = execution.snapshot;
+  const stories = snapshot.stories ?? [];
+  return [
+    'You are planning how to build a feature, not building it. Change nothing in the checkouts.',
+    '',
+    `Feature1 feature: ${snapshot.code ?? snapshot.id} — ${snapshot.title ?? 'Untitled'}`,
+    snapshot.description ? `\n${snapshot.description}\n` : '',
+    "Checkouts, already on this execution's branch:",
+    worktreeBlock(ctx),
+    instructionBlock(execution),
+    `Its ${stories.length} stories, in the order Feature1 lists them:`,
+    ...stories.map(
+      (story) =>
+        `  • ${story.code ?? story.id} — ${story.title ?? 'Untitled story'}` +
+        (story.description ? `: ${story.description.replace(/\s+/g, ' ').slice(0, 400)}` : '')
+    ),
+    '',
+    'Look at the code just enough to see which parts each story touches: the tables, the API',
+    'routes, the screens. A few minutes, not a review. Then group the stories:',
+    `• A group is 1 to ${MAX_GROUP} stories that change the same code and are best built together`,
+    '  in one session. Stories that touch unrelated code go in different groups.',
+    '• `after` lists the earlier groups (by position, from 0) whose work a group needs: a table',
+    '  it reads, an endpoint it calls, a screen it extends. Leave it empty when a group needs',
+    '  nothing built in this feature. Groups that do not wait on each other could be built at',
+    '  the same time, so only list what is really needed.',
+    '• Every story exactly once, by its code. A group may only wait on groups listed before it.',
+    '',
+    `Write the plan to ${planFile} as JSON, and nothing else:`,
+    '{"groups":[{"stories":["CODE-1","CODE-2"],"after":[],"why":"One sentence."},',
+    '           {"stories":["CODE-3"],"after":[0],"why":"Reads the table group 0 adds."}]}',
+    '',
+    'Do not edit, create or delete any other file, do not run installs or tests, and do not',
+    'commit.',
+    '',
+  ].join('\n');
 }

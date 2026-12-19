@@ -31,6 +31,14 @@ export interface FoundCheck {
   optional?: boolean;
   /** Needs the workspace's Docker engine to run. */
   needsEngine?: boolean;
+  /**
+   * The same check limited to what changed since a commit, with `{since}` where
+   * the commit goes: a monorepo's tool runs only the packages changed since then
+   * and those that depend on them. Absent when the tool cannot narrow it.
+   */
+  scoped?: string;
+  /** The folder a part's check runs in; it has nothing to say when nothing under it changed. */
+  part?: string;
 }
 
 const read = (file: string): string => {
@@ -160,11 +168,19 @@ function checksIn(
           : runner === 'yarn'
             ? 'corepack yarn workspaces foreach -A run test'
             : 'npm test --workspaces --if-present --silent';
+      // The changed packages and their dependents only: what a story's work
+      // can have broken. The whole suite still runs once, at the end.
+      const scoped = at('turbo.json')
+        ? `npx --no-install turbo run test --filter='...[{since}]'`
+        : runner === 'pnpm'
+          ? `corepack pnpm -r --filter '...[{since}]' --if-present run test`
+          : null;
       found.push({
         id: id('test'),
         kind: 'test',
         name: `every package's tests${where}`,
         command: `${cd}${fanOut}`,
+        ...(scoped ? { scoped: `${cd}${scoped}` } : {}),
       });
     }
     // A lint that fixes what it finds edits the checkout after the agent's
@@ -392,7 +408,7 @@ export function discoverChecks(root: string): FoundCheck[] {
   const rootCoversJs = monorepo && atRoot.some((c) => c.kind === 'test');
   const parts = partsOf(root).flatMap((part) => {
     const folder = path.join(root, part);
-    const found = checksIn(folder, root, part, false);
+    const found = checksIn(folder, root, part, false).map((c) => ({ ...c, part }));
     // The root already runs every JavaScript package; do not run them twice.
     return rootCoversJs && fs.existsSync(path.join(folder, 'package.json')) ? [] : found;
   });

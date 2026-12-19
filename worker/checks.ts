@@ -28,7 +28,10 @@ import { VerificationResult, Verifier, verificationFailed } from './verify';
  * that fixes a hanging command will not be noticed until the next execution.
  */
 export class RepositoryChecks {
-  private readonly passedAt = new Map<string, { head: string; results: VerificationResult[] }>();
+  private readonly passedAt = new Map<
+    string,
+    { head: string; scope: string; results: VerificationResult[] }
+  >();
   private readonly nothingRan = new Map<string, VerificationResult[]>();
   private readonly onBase = new Map<string, Promise<VerificationResult[] | null>>();
 
@@ -64,17 +67,26 @@ export class RepositoryChecks {
     this.onBase.delete(repositoryId);
   }
 
+  /**
+   * The repository's checks at its current head. With `quick`, only what
+   * changed since `quick.since` (verify.ts quickSteps): a quick pass is never
+   * taken for a full one, but a full pass answers a quick question too.
+   */
   async verify(
     repositoryId: string,
     worktrees: Record<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    quick?: { since: string; changed?: string[] }
   ): Promise<VerificationResult[]> {
     const stuck = this.nothingRan.get(repositoryId);
     if (stuck) return stuck;
     const head = await this.headOf(worktrees[repositoryId]);
     const base = this.baseOf?.(repositoryId);
+    const scope = quick ? `since:${quick.since}` : '';
     const known = this.passedAt.get(repositoryId);
-    if (head && known?.head === head) return known.results;
+    if (head && known?.head === head && (known.scope === '' || known.scope === scope)) {
+      return known.results;
+    }
 
     const results = await this.againstBase(
       repositoryId,
@@ -82,6 +94,9 @@ export class RepositoryChecks {
         worktrees,
         ...(signal ? { signal } : {}),
         ...(base ? { base } : {}),
+        ...(quick
+          ? { since: quick.since, ...(quick.changed ? { changed: quick.changed } : {}) }
+          : {}),
       })
     );
     // Kept only when it is a statement about finished code: something ran,
@@ -90,7 +105,7 @@ export class RepositoryChecks {
       !verificationFailed(results, []) &&
       results.some((r) => r.outcome === 'passed') &&
       !results.some((r) => r.outcome === 'skipped');
-    if (head && settled) this.passedAt.set(repositoryId, { head, results });
+    if (head && settled) this.passedAt.set(repositoryId, { head, scope, results });
     else this.passedAt.delete(repositoryId);
     // Nothing ran and nothing failed: every command was unavailable. Not a
     // verdict on the code, and not worth asking again at the same price.

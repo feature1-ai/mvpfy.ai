@@ -1,3 +1,4 @@
+import type { BuildPlan } from './buildPlan';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -76,6 +77,8 @@ export interface ExecutionCheckpoint {
   sameCause?: string[];
   /** The agent's notes for the pull request description (prNotes.ts), latest wins. */
   prNotes?: string;
+  /** How the stories are grouped and ordered (buildPlan.ts), made once per execution. */
+  plan?: BuildPlan;
 }
 
 export function freshCheckpoint(execution: Execution, now = new Date()): ExecutionCheckpoint {

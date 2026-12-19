@@ -322,7 +322,7 @@ export interface Harness {
 }
 
 export function makeHarness(
-  opts: { nowIso?: string; unitAttempts?: number; leaseMs?: number } = {}
+  opts: { nowIso?: string; unitAttempts?: number; leaseMs?: number; planned?: boolean } = {}
 ): Harness {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mvpfy-harness-'));
   let clock = Date.parse(opts.nowIso ?? '2026-10-22T11:00:00.000Z');
@@ -356,6 +356,7 @@ export function makeHarness(
     redactor,
     agentKind: 'claude',
     ...(opts.unitAttempts === undefined ? {} : { unitAttempts: opts.unitAttempts }),
+    ...(opts.planned ? { planned: true } : {}),
     credentials,
     now: () => new Date(clock),
     sleep: async () => {},

@@ -23,6 +23,10 @@ export interface VerificationStep {
   timeoutMs?: number;
   /** Runs in an ecosystem's image on the workspace's Docker engine (discovery.ts). */
   needsEngine?: boolean;
+  /** The command limited to what changed since `{since}` (discovery.ts). */
+  scoped?: string;
+  /** The folder a part's check belongs to. */
+  part?: string;
 }
 
 export type VerificationOutcome = 'passed' | 'failed' | 'skipped' | 'unavailable';
@@ -85,6 +89,14 @@ export interface VerifyOptions {
    * a test link's checks — there is no change to scan.
    */
   base?: string;
+  /**
+   * Quick checks: only what changed since this commit. Fan-out test commands
+   * narrow to the changed packages, a part with nothing changed under it is
+   * left out, and the secrets scan waits for the full run at the end.
+   */
+  since?: string;
+  /** Files changed since `since`, for leaving untouched parts out. */
+  changed?: string[];
 }
 
 /**
@@ -218,6 +230,8 @@ export class Verifier {
       repositoryId,
       ...(check.optional ? { optional: true } : {}),
       ...(check.needsEngine ? { needsEngine: true } : {}),
+      ...(check.scoped ? { scoped: check.scoped } : {}),
+      ...(check.part ? { part: check.part } : {}),
     }));
   }
 
@@ -424,6 +438,7 @@ export class Verifier {
         },
       ];
     }
+    if (opts.since) steps = quickSteps(steps, opts.since, opts.changed);
     const results: VerificationResult[] = [];
     if (discovered && worktree && this.options.install !== false) {
       const installed = await this.installDependencies(repositoryId, worktree, opts.signal);
@@ -442,7 +457,8 @@ export class Verifier {
     // Only once the repository's own checks have run: a clean secrets scan
     // says nothing about whether the code works, so it must not turn
     // "nothing could run" into a repository that can be handed over.
-    const secrets = opts.base && worktree ? secretsStep(repositoryId, opts.base) : null;
+    const secrets =
+      opts.base && worktree && !opts.since ? secretsStep(repositoryId, opts.base) : null;
     if (secrets && results.some((r) => r.outcome === 'passed' || r.outcome === 'failed')) {
       results.push(
         await this.runStep(secrets, worktree, opts.signal ? { signal: opts.signal } : {})
@@ -450,6 +466,30 @@ export class Verifier {
     }
     return results;
   }
+}
+
+/**
+ * The quick form of a repository's checks, for what changed since a commit:
+ * a step that can narrow itself does, and a part nothing changed under is
+ * left out. Everything else runs as it is.
+ */
+export function quickSteps(
+  steps: VerificationStep[],
+  since: string,
+  changed?: string[]
+): VerificationStep[] {
+  if (!/^[0-9a-f]{7,40}$/i.test(since)) return steps;
+  return steps
+    .filter((step) => !step.part || !changed || changed.some((f) => f.startsWith(`${step.part}/`)))
+    .map((step) =>
+      step.scoped
+        ? {
+            ...step,
+            name: `${step.name} (changed packages)`,
+            command: step.scoped.replace(/\{since\}/g, since),
+          }
+        : step
+    );
 }
 
 /**

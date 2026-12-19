@@ -297,6 +297,14 @@ Rules:
   idempotent: create the account when it is absent, leave it untouched when it is already
   there, so it survives every restart and rebuild. Seed any sample data the product manager
   needs to see the product working the same way, and never overwrite data that is there.
+• One demo login for every part. When a part signs people in somewhere else — an admin
+  dashboard with its own credentials, or a phone app whose only sign-ins are Apple, Google
+  or a phone code but which has a demo or reviewer email-and-password screen — make the same
+  MVPFY_DEMO_EMAIL / MVPFY_DEMO_PASSWORD work there too, in the same idempotent seed. Use the
+  product's own way of creating that account (its provisioning script or service) rather
+  than writing its rows by hand, and check afterwards that the sign-in it backs accepts the
+  login. A phone app is also tried as a web page, where native sign-ins cannot run, so its
+  email-and-password route is the one the product manager will use.
 • Initialize fresh databases from the committed schema file when the framework keeps one
   (Rails db/schema.rb or structure.sql → `rails db:schema:load`, Django, Prisma, …), NOT by
   replaying the full migration history — old migration chains are often broken when run from

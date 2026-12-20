@@ -47,6 +47,7 @@ import { mergeSameCause, reportedSameCause } from './sameCause';
 import { notesFileFor, readNotes } from './prNotes';
 import { RepositoryChecks, failureBrief, failureSummary } from './checks';
 import { UnitDriver, runUnits } from '../shared/unitRunner';
+import { EvalCasesFetch, EvalCasesSource, casesLine, placeCases } from './evals';
 
 /**
  * One execution, from a claimed run to a terminal state Feature1 accepted.
@@ -97,6 +98,12 @@ export interface EngineDeps {
    * once at the end. Off, every story is its own session, checked in full.
    */
   planned?: boolean;
+  /**
+   * Feature1's latest cases for an AI agent's evals (evals.ts), run instead
+   * of the copy committed in the repository. Without it, or when Feature1
+   * gives none, the repository's own cases are run.
+   */
+  evalCases?: EvalCasesSource;
   log?: (message: string) => void;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
@@ -443,6 +450,8 @@ export class ExecutionEngine {
     if (signal.aborted) return this.finish(checkpoint, 'cancelled', 'Cancelled part-way');
     await this.stage(checkpoint, 'verifying', 'Running the checks');
     const verification: Record<string, VerificationResult[]> = {};
+    let fetchedCases: Promise<EvalCasesFetch> | null = null;
+    const latestCases = () => (fetchedCases ??= this.fetchCases());
     for (const repositoryId of Object.keys(worktrees)) {
       // A repository this run never changed is not this build's to answer
       // for: its head is still the base commit, so whatever its checks say
@@ -463,17 +472,22 @@ export class ExecutionEngine {
       // An AI agent's evals, once, on what is about to be published. Kept out
       // of `verification`: a score is reported to Feature1, it never decides
       // whether the repository can be handed over.
-      const evals =
+      const { evals, specVersion } =
         tree && rows[0]?.stepId !== 'unchanged' && !signal.aborted
-          ? await this.deps.verifier.runEvals(repositoryId, tree, signal)
-          : [];
+          ? await this.runEvals(repositoryId, tree, latestCases, signal)
+          : { evals: [], specVersion: null };
       const head = evals.length && tree ? await this.deps.git.headCommit(tree).catch(() => '') : '';
       for (const r of evals.filter((e) => !e.output)) {
         this.log(`${repositoryId}: ${r.name} did not run: ${r.reason ?? r.summary}`);
       }
       const printed = evals
         .filter((r) => r.output && head)
-        .map((r) => ({ name: r.name, output: r.output ?? '', commit: head }));
+        .map((r) => ({
+          name: r.name,
+          output: r.output ?? '',
+          commit: head,
+          ...(specVersion !== null ? { specVersion } : {}),
+        }));
       if (printed.length) row.evals = printed;
       else delete row.evals;
       row.checks = rows.map((r) => ({
@@ -1015,6 +1029,61 @@ export class ExecutionEngine {
         600
       )} The work so far is kept for a retry; no pull request was opened.`
     );
+  }
+
+  /**
+   * A repository's eval commands, on Feature1's latest cases when it gives
+   * them (written over the repository's copy for the run, then put back), on
+   * the repository's own otherwise. Nothing here fails the build: a fetch or
+   * a write that goes wrong runs the repository's cases, as before.
+   */
+  private async runEvals(
+    repositoryId: string,
+    tree: string,
+    latestCases: () => Promise<EvalCasesFetch>,
+    signal: AbortSignal
+  ): Promise<{ evals: VerificationResult[]; specVersion: number | null }> {
+    if (!this.deps.evalCases || this.deps.verifier.evalSteps(repositoryId, tree).length === 0) {
+      return {
+        evals: await this.deps.verifier.runEvals(repositoryId, tree, signal),
+        specVersion: null,
+      };
+    }
+    const fetched = await latestCases();
+    let restore: (() => void) | null = null;
+    if (!fetched.ok) {
+      this.log(`evals: using the repository's cases (Feature1 gave none: ${fetched.reason})`);
+    } else {
+      try {
+        restore = placeCases(tree, fetched.cases);
+        this.log(`evals: ${casesLine(fetched.cases)}`);
+      } catch (error) {
+        this.log(
+          `evals: using the repository's cases (Feature1's could not be written: ${(error as Error).message})`
+        );
+      }
+    }
+    try {
+      const evals = await this.deps.verifier.runEvals(repositoryId, tree, signal);
+      return { evals, specVersion: restore && fetched.ok ? fetched.cases.version : null };
+    } finally {
+      if (restore) {
+        try {
+          restore();
+        } catch (error) {
+          this.log(`evals: Feature1's cases could not be put back: ${(error as Error).message}`);
+        }
+      }
+    }
+  }
+
+  /** Feature1's latest cases, asked once per build; a throw is a reason. */
+  private async fetchCases(): Promise<EvalCasesFetch> {
+    try {
+      return (await this.deps.evalCases?.latestEvalCases()) ?? { ok: false, reason: 'not asked' };
+    } catch (error) {
+      return { ok: false, reason: (error as Error).message || 'the request failed' };
+    }
   }
 
   /**

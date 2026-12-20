@@ -55,7 +55,13 @@ export interface RepositoryCheckpoint {
    * What the repository's eval commands printed on the finished build, and
    * the commit they ran on, for reporting the score to Feature1 (evals.ts).
    */
-  evals?: Array<{ name: string; output: string; commit: string }>;
+  evals?: Array<{
+    name: string;
+    output: string;
+    commit: string;
+    /** The agent-spec version of Feature1's cases it ran, when it ran them. */
+    specVersion?: number;
+  }>;
   /** Files not committed because they look like credentials. */
   withheld?: string[];
   outcome: RepositoryOutcome | null;

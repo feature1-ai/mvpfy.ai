@@ -66,6 +66,7 @@ import { SandboxServer, sandboxServerConfigFrom } from './sandbox';
 import { ExecutionStore } from './store';
 import { Feature1ConnectionStore, readerFor, whoIs } from './feature1Connection';
 import { Feature1Lifecycle, RepositoryEvidence, criterionTitle, trackedCodes } from './lifecycle';
+import type { EvalCasesSource } from './evals';
 import { Feature1Mcp, loadMcpAccess } from './feature1Mcp';
 import {
   githubWith,
@@ -160,7 +161,8 @@ async function untrustedSide(
 async function assemble(
   config: WorkerConfig,
   transport: Feature1Transport,
-  redactor: Redactor
+  redactor: Redactor,
+  evalCases?: EvalCasesSource
 ): Promise<{ worker: Worker; store: ExecutionStore }> {
   const layout = new Layout(config.root);
   const store = new ExecutionStore(layout);
@@ -191,6 +193,7 @@ async function assemble(
     unitAttempts: config.unitAttempts,
     credentials,
     planned: true,
+    ...(evalCases ? { evalCases } : {}),
     ...(config.agentModel ? { agentModel: config.agentModel } : {}),
     log,
   });
@@ -478,7 +481,11 @@ export async function implement(reference: string): Promise<number> {
   // why a frozen clock was not enough.
   const feature1 = new FakeFeature1({ leaseMs: PULLED_LEASE_MS });
   feature1.offer(execution);
-  const { worker, store } = await assemble(config, feature1, redactor);
+  // Feature1's latest eval cases, run instead of the repository's copy.
+  const evalCases = lifecycle
+    ? { latestEvalCases: () => lifecycle.latestEvalCases(building) }
+    : undefined;
+  const { worker, store } = await assemble(config, feature1, redactor, evalCases);
 
   let stopping = false;
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
@@ -509,6 +516,7 @@ export async function implement(reference: string): Promise<number> {
           output: run.output,
           commit: run.commit,
           pullRequestUrl: row.pullRequestUrl,
+          specVersion: run.specVersion ?? null,
         }))
     );
     if (evalRuns.length > 0) await lifecycle.reportEvals(building, evalRuns);

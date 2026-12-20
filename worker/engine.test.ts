@@ -16,6 +16,7 @@ import {
   withDiscoverableTests,
   withLintScript,
 } from './harness';
+import type { EvalCases, EvalCasesSource } from './evals';
 
 let h: Harness;
 beforeEach(() => {
@@ -1317,5 +1318,137 @@ describe('a story whose checks fail', () => {
     const last = h.transport.progressCalls.at(-1)?.body.message ?? '';
     expect(last.length).toBeLessThanOrEqual(2000);
     expect(h.agent.runs[1].prompt).toContain('x'.repeat(100));
+  });
+});
+
+describe("an AI agent's evals, on Feature1's latest cases", () => {
+  const OLD = '{"id":"c1","input":"old"}\n';
+  const NEW = '{"id":"c1","input":"new"}\n{"id":"c2","input":"added"}\n';
+  const fetched = (over: Partial<EvalCases> = {}): EvalCases => ({
+    version: 4,
+    storyVersion: 3,
+    path: 'evals/support-agent/cases.jsonl',
+    count: 2,
+    jsonl: NEW,
+    ...over,
+  });
+
+  /** A story with an `evals` script; what the cases file held when it ran is kept. */
+  async function evalsBuild(source: EvalCasesSource, committed: string | null) {
+    h.cleanup();
+    h = makeHarness({ evalCases: source });
+    const { claimed, checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    const dir = h.layout.worktreeDir(claimed.tenant_id, claimed.id, IDS.repoApi);
+    fs.writeFileSync(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ scripts: { test: 'vitest run', evals: 'node evals/run.js' } })
+    );
+    const file = path.join(dir, 'evals', 'support-agent', 'cases.jsonl');
+    if (committed !== null) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, committed);
+    }
+    const seen: Array<string | null> = [];
+    const run = h.runner.run.bind(h.runner);
+    h.runner.run = async (command, opts) => {
+      if (/evals/.test(command))
+        seen.push(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
+      return run(command, opts);
+    };
+    h.runner.when(/evals/, { stdout: 'EVALS passed=2 total=2 bar=2' });
+    const ending = await h.engine.run(checkpoint, never);
+    const saved = h.store.load(claimed.tenant_id, claimed.id);
+    const row = saved?.repositories.find((r) => r.repositoryId === IDS.repoApi);
+    return { ending, seen, file, dir, evals: row?.evals ?? [] };
+  }
+
+  it('runs the fetched cases, then puts the committed copy back and records the version', async () => {
+    const out = await evalsBuild(
+      { latestEvalCases: async () => ({ ok: true, cases: fetched() }) },
+      OLD
+    );
+    expect(out.ending).toBe('ready_for_testing');
+    expect(out.seen).toEqual([NEW]);
+    expect(fs.readFileSync(out.file, 'utf8')).toBe(OLD);
+    expect(out.evals).toEqual([expect.objectContaining({ specVersion: 4 })]);
+    expect(h.logs).toContain("evals: running Feature1's cases v4 (2), newer than the build's v3");
+  });
+
+  it('removes a fetched file the repository did not have, folder and all', async () => {
+    const out = await evalsBuild(
+      { latestEvalCases: async () => ({ ok: true, cases: fetched({ storyVersion: 4 }) }) },
+      null
+    );
+    expect(out.seen).toEqual([NEW]);
+    expect(fs.existsSync(path.join(out.dir, 'evals'))).toBe(false);
+    expect(h.logs).toContain("evals: running Feature1's cases v4 (2)");
+  });
+
+  it("runs the repository's cases when Feature1 gives none, and says why", async () => {
+    const out = await evalsBuild(
+      { latestEvalCases: async () => ({ ok: false, reason: 'Unknown tool: get_eval_cases' }) },
+      OLD
+    );
+    expect(out.ending).toBe('ready_for_testing');
+    expect(out.seen).toEqual([OLD]);
+    expect(out.evals).toHaveLength(1);
+    expect(out.evals[0]).not.toHaveProperty('specVersion');
+    expect(h.logs).toContain(
+      "evals: using the repository's cases (Feature1 gave none: Unknown tool: get_eval_cases)"
+    );
+  });
+
+  it('treats a fetch that throws as none', async () => {
+    const out = await evalsBuild(
+      {
+        latestEvalCases: async () => {
+          throw new Error('Feature1 could not be reached');
+        },
+      },
+      OLD
+    );
+    expect(out.ending).toBe('ready_for_testing');
+    expect(out.seen).toEqual([OLD]);
+  });
+
+  it('never writes outside evals/<slug>/cases.jsonl', async () => {
+    const out = await evalsBuild(
+      {
+        latestEvalCases: async () => ({
+          ok: true,
+          cases: fetched({ path: 'evals/../package.json' }),
+        }),
+      },
+      OLD
+    );
+    expect(out.ending).toBe('ready_for_testing');
+    expect(out.seen).toEqual([OLD]);
+    expect(JSON.parse(fs.readFileSync(path.join(out.dir, 'package.json'), 'utf8'))).toHaveProperty(
+      'scripts'
+    );
+    expect(out.evals[0]).not.toHaveProperty('specVersion');
+    expect(
+      h.logs.some((l) =>
+        l.startsWith("evals: using the repository's cases (Feature1's could not be written")
+      )
+    ).toBe(true);
+  });
+
+  it('does not ask Feature1 when the repository has no eval command', async () => {
+    let asked = 0;
+    h.cleanup();
+    h = makeHarness({
+      evalCases: {
+        latestEvalCases: async () => {
+          asked += 1;
+          return { ok: true, cases: fetched() };
+        },
+      },
+    });
+    const { checkpoint } = await start(standaloneStoryExecution());
+    agentChanges(h, IDS.repoApi);
+    expect(await h.engine.run(checkpoint, never)).toBe('ready_for_testing');
+    expect(asked).toBe(0);
   });
 });

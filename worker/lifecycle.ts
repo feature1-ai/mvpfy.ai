@@ -1,4 +1,4 @@
-import { rawForReport, readEvalsOutput, scoreLine } from './evals';
+import { EvalCasesFetch, rawForReport, readEvalCases, readEvalsOutput, scoreLine } from './evals';
 import type { ToolResult } from './feature1Mcp';
 import { workKindOf } from './feature1Reader';
 import { sameCauseSection } from './sameCause';
@@ -47,6 +47,8 @@ export interface EvalsRun {
   output: string;
   commit: string;
   pullRequestUrl?: string | null;
+  /** The agent-spec version of Feature1's cases the run used, if it used them. */
+  specVersion?: number | null;
 }
 
 /** Stories and bugs: the work items whose criteria Feature1 tracks one by one. */
@@ -130,13 +132,20 @@ export class Feature1Lifecycle {
       }
       const reported: string[] = [];
       for (const code of codes) {
+        const args = {
+          session_id: code,
+          raw: rawForReport(run.output),
+          commit_sha: run.commit,
+          ...(run.pullRequestUrl ? { pull_request_url: run.pullRequestUrl } : {}),
+        };
         try {
-          await this.mcp.call('report_eval_run', {
-            session_id: code,
-            raw: rawForReport(run.output),
-            commit_sha: run.commit,
-            ...(run.pullRequestUrl ? { pull_request_url: run.pullRequestUrl } : {}),
-          });
+          if (run.specVersion == null) await this.mcp.call('report_eval_run', args);
+          else {
+            // An older Feature1 may refuse spec_version: once more without it.
+            await this.mcp
+              .call('report_eval_run', { ...args, spec_version: run.specVersion })
+              .catch(() => this.mcp.call('report_eval_run', args));
+          }
           reported.push(code);
         } catch (error) {
           this.log(`${label}: not reported to ${code}: ${oneLine((error as Error).message)}`);
@@ -147,6 +156,31 @@ export class Feature1Lifecycle {
           (reported.length ? ` · reported to ${reported.join(', ')}` : ' · not reported')
       );
     }
+  }
+
+  /**
+   * The latest Ready eval cases of the build's feature (get_eval_cases). The
+   * stories of one build share a feature, so the first story Feature1
+   * answers for is enough. Never throws: an older Feature1 without the tool,
+   * or a feature with no agent spec, is a reason, and the repository's own
+   * cases are run instead.
+   */
+  async latestEvalCases(codes: string[]): Promise<EvalCasesFetch> {
+    const reasons: string[] = [];
+    for (const code of codes) {
+      try {
+        const answer = await this.mcp.call('get_eval_cases', { session_id: code });
+        const read = readEvalCases(answer.text);
+        if (read.ok) return read;
+        reasons.push(`${code}: ${read.reason}`);
+      } catch (error) {
+        reasons.push(`${code}: ${oneLine((error as Error).message)}`);
+      }
+    }
+    if (!reasons.length) return { ok: false, reason: 'no story to ask for' };
+    // One story's refusal is usually every story's: say it once.
+    const distinct = [...new Set(reasons.map((r) => r.replace(/^[^:]+: /, '')))];
+    return { ok: false, reason: distinct.length === 1 ? (distinct[0] ?? '') : reasons.join('; ') };
   }
 
   /**

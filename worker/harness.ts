@@ -5,6 +5,7 @@ import { Execution, ExecutionRepository } from '../shared/runner/contract';
 import { AgentOutcome, AgentRunner } from './agentRun';
 import { ExecutionCredentialSession } from './credentials';
 import { ExecutionEngine } from './engine';
+import type { EvalCasesSource } from './evals';
 import { FakeFeature1 } from './fakeFeature1';
 import { Git, GitError } from './git';
 import { Layout } from './layout';
@@ -322,7 +323,13 @@ export interface Harness {
 }
 
 export function makeHarness(
-  opts: { nowIso?: string; unitAttempts?: number; leaseMs?: number; planned?: boolean } = {}
+  opts: {
+    nowIso?: string;
+    unitAttempts?: number;
+    leaseMs?: number;
+    planned?: boolean;
+    evalCases?: EvalCasesSource;
+  } = {}
 ): Harness {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mvpfy-harness-'));
   let clock = Date.parse(opts.nowIso ?? '2026-10-22T11:00:00.000Z');
@@ -357,6 +364,7 @@ export function makeHarness(
     agentKind: 'claude',
     ...(opts.unitAttempts === undefined ? {} : { unitAttempts: opts.unitAttempts }),
     ...(opts.planned ? { planned: true } : {}),
+    ...(opts.evalCases ? { evalCases: opts.evalCases } : {}),
     credentials,
     now: () => new Date(clock),
     sleep: async () => {},

@@ -249,4 +249,76 @@ describe('reporting the evals the runner ran', () => {
     expect(names(mcp)).toEqual([]);
     expect(log).toEqual(['evals: not reported, no line starts with EVALS']);
   });
+
+  it('reports the agent-spec version of the cases it ran', async () => {
+    const mcp = fakeMcp();
+    await new Feature1Lifecycle(mcp).reportEvals(['FEA-US-881'], [{ ...run, specVersion: 4 }]);
+    expect(mcp.calls).toHaveLength(1);
+    expect(mcp.calls[0]?.args).toMatchObject({ session_id: 'FEA-US-881', spec_version: 4 });
+  });
+
+  it('reports once more without the version when an older Feature1 refuses it', async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const mcp = {
+      async call(_name: string, args: Record<string, unknown>): Promise<ToolResult> {
+        calls.push(args);
+        if ('spec_version' in args) throw new Error('Unknown argument: spec_version');
+        return { text: 'ok', structured: null };
+      },
+    };
+    const log: string[] = [];
+    await new Feature1Lifecycle(mcp, (l) => log.push(l)).reportEvals(
+      ['FEA-US-881'],
+      [{ ...run, specVersion: 4 }]
+    );
+    expect(calls.map((a) => a.spec_version)).toEqual([4, undefined]);
+    expect(calls[1]).not.toHaveProperty('spec_version');
+    expect(log).toEqual(['evals: 21 of 24 passed (bar 22) · reported to FEA-US-881']);
+  });
+});
+
+describe("asking Feature1 for the feature's latest eval cases", () => {
+  const cases = JSON.stringify({
+    version: 4,
+    storyVersion: 3,
+    path: 'evals/support-agent/cases.jsonl',
+    count: 1,
+    bar: 1,
+    jsonl: '{"id":"c1"}\n',
+  });
+
+  it('asks story by story, and the first answer wins', async () => {
+    const calls: string[] = [];
+    const mcp = {
+      async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+        calls.push(`${name}:${String(args.session_id)}`);
+        if (args.session_id === 'FEA-US-1') throw new Error('You may not work on this story');
+        return { text: cases, structured: null };
+      },
+    };
+    const got = await new Feature1Lifecycle(mcp).latestEvalCases([
+      'FEA-US-1',
+      'FEA-US-2',
+      'FEA-US-3',
+    ]);
+    expect(got).toMatchObject({ ok: true, cases: { version: 4, storyVersion: 3, count: 1 } });
+    expect(calls).toEqual(['get_eval_cases:FEA-US-1', 'get_eval_cases:FEA-US-2']);
+  });
+
+  it('gives a reason when Feature1 has no such tool, said once', async () => {
+    const mcp = fakeMcp({ get_eval_cases: 'Unknown tool: get_eval_cases' });
+    const got = await new Feature1Lifecycle(mcp).latestEvalCases(['FEA-US-1', 'FEA-US-2']);
+    expect(got).toEqual({ ok: false, reason: 'Unknown tool: get_eval_cases' });
+  });
+
+  it('refuses an answer with a path outside evals/<slug>/cases.jsonl', async () => {
+    const mcp = {
+      async call(): Promise<ToolResult> {
+        return { text: cases.replace('evals/support-agent', '../../etc'), structured: null };
+      },
+    };
+    const got = await new Feature1Lifecycle(mcp).latestEvalCases(['FEA-US-1']);
+    expect(got).toMatchObject({ ok: false });
+    expect(got.ok ? '' : got.reason).toMatch(/is not evals\/<slug>\/cases\.jsonl/);
+  });
 });

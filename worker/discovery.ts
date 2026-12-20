@@ -213,6 +213,41 @@ function checksIn(
     return found;
   }
 
+  if (at('pubspec.yaml')) {
+    // Flutter, or plain Dart, runs in its own image as Go and Rust do. The
+    // image runs as root, so what it writes (.dart_tool, build, generated
+    // code) is handed back to whoever owns the folder, or the worker could not
+    // clean the checkout afterwards. The check's own exit code is kept.
+    const flutter = /^\s*sdk:\s*flutter\s*$/m.test(read(path.join(folder, 'pubspec.yaml')));
+    const tool = flutter ? 'flutter' : 'dart';
+    const version = pinned(folder, '.flutter-version', /^(\d+\.\d+\.\d+)/m) ?? 'stable';
+    const image = flutter ? `ghcr.io/cirruslabs/flutter:${version}` : `dart:stable`;
+    const run = (step: string) =>
+      inImage(
+        image,
+        folder,
+        `export PUB_CACHE=/var/pub-cache; ${tool} pub get >/dev/null && ${step}; ` +
+          'code=$?; chown -R "$(stat -c %u:%g .)" . 2>/dev/null; exit $code',
+        { '/var/pub-cache': 'pub' }
+      );
+    if (at('test')) {
+      found.push({
+        id: id('test'),
+        kind: 'test',
+        name: `${tool} test${where}`,
+        command: run(`${tool} test`),
+        needsEngine: true,
+      });
+    }
+    found.push({
+      id: id('lint'),
+      kind: 'lint',
+      name: `${tool} analyze${where}`,
+      command: run(`${tool} analyze`),
+      needsEngine: true,
+    });
+    return found;
+  }
   if (at('go.mod')) {
     const version = pinned(folder, 'go.mod', /^go (\d+\.\d+)/m) ?? '1';
     const image = `golang:${version}`;

@@ -185,6 +185,35 @@ describe('finding checks nobody named', () => {
     expect(check?.command).toContain(inCommand);
   });
 
+  it('runs a Flutter app in mobile/ in the Flutter image: tests, then analyze, ownership handed back', () => {
+    files({
+      'backend/package.json': JSON.stringify({ scripts: { test: 'jest' } }),
+      'mobile/pubspec.yaml':
+        'name: app\nenvironment:\n  sdk: ^3.5.0\ndependencies:\n  flutter:\n    sdk: flutter\n',
+      'mobile/.flutter-version': '3.38.1\n',
+      'mobile/test/widget_test.dart': '',
+    });
+    expect(summary()).toEqual([
+      'npm test in backend',
+      'flutter test in mobile',
+      'flutter analyze in mobile',
+    ]);
+    const [test, analyze] = discoverChecks(root).filter((c) => c.part === 'mobile');
+    expect(test?.command).toContain('ghcr.io/cirruslabs/flutter:3.38.1');
+    expect(test?.command).toContain(`-w '${path.join(root, 'mobile')}'`);
+    expect(test?.command).toContain('flutter pub get >/dev/null && flutter test');
+    expect(test?.command).toContain('exit $code');
+    expect(test?.needsEngine).toBe(true);
+    expect(analyze?.kind).toBe('lint');
+    expect(analyze?.optional).toBeUndefined();
+  });
+
+  it('runs plain Dart with the dart image, and no test run without a test folder', () => {
+    files({ 'pubspec.yaml': 'name: lib\nenvironment:\n  sdk: ^3.5.0\n' });
+    expect(summary()).toEqual(['dart analyze']);
+    expect(discoverChecks(root)[0]?.command).toContain('dart:stable');
+  });
+
   it('does not invent a test run for a Python project with no tests', () => {
     files({ 'requirements.txt': 'flask\n', 'app.py': '' });
     expect(discoverChecks(root)).toEqual([]);

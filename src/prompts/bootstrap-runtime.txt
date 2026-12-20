@@ -54,6 +54,16 @@ Follow these steps:
      preview. Build it in Docker with an open-source Flutter image (e.g.
      cirruslabs/flutter) via `flutter build web` and serve the output with nginx on port
      {basePort}. Note in mvpfy-run.md that this is a web preview of a mobile app.
+     When the repository ALSO has a web app (a Flutter app in mobile/ beside backend/ and
+     frontend/), the web app keeps {basePort}: serve the Flutter web build from its own
+     compose service on the next free port of your block, published as "<port>:<port>", and
+     record it in mvpfy.yml as:
+       mobile:
+         kind: flutter-web
+         port: <that port>
+         note: <one line: a web build of the phone app, shown phone-sized>
+     Pass the API base with --dart-define (e.g. API_BASE_URL=${MVPFY_LINK_URL:-http://<LAN-IP>:<backend port>})
+     when the app reads one, so the phone app talks to this stack's backend.
    • React Native with Expo (or react-native-web): serve the web export on {basePort} when
      the app supports web. ALSO run the Expo/Metro dev server as a compose service and
      record its URL in mvpfy.yml as:

@@ -39,6 +39,13 @@ export interface FoundCheck {
   scoped?: string;
   /** The folder a part's check runs in; it has nothing to say when nothing under it changed. */
   part?: string;
+  /**
+   * An AI agent's eval command (evals.ts): an `evals` script, or an
+   * executable `evals/run`. Always optional — a score below the bar is
+   * reported to Feature1, never a failed build — and run once, on the
+   * finished build, not with every story's checks.
+   */
+  evals?: boolean;
 }
 
 const read = (file: string): string => {
@@ -114,8 +121,44 @@ function hasPythonTests(folder: string): boolean {
   return false;
 }
 
-/** The checks for one part of the repository, found by what is in its folder. */
+/** An executable file, not a folder and not a file nobody may run. */
+function executable(file: string): boolean {
+  try {
+    if (!fs.statSync(file).isFile()) return false;
+    fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The checks for one part of the repository, and its eval command when it
+ * has one: an `evals` script is found with the part's other scripts; an
+ * executable `evals/run` in any part, whatever its language.
+ */
 function checksIn(
+  folder: string,
+  root: string,
+  label: string,
+  monorepoRoot: boolean
+): FoundCheck[] {
+  const found = ecosystemChecksIn(folder, root, label, monorepoRoot);
+  if (!found.some((c) => c.evals) && executable(path.join(folder, 'evals', 'run'))) {
+    found.push({
+      id: `discovered-evals${label ? `-${label.replace(/[^a-z0-9]+/gi, '-')}` : ''}`,
+      kind: 'test',
+      name: `evals/run${label ? ` in ${label}` : ''}`,
+      command: `${label ? `cd ${quote(label)} && ` : ''}./evals/run`,
+      optional: true,
+      evals: true,
+    });
+  }
+  return found;
+}
+
+/** The checks for one part of the repository, found by what is in its folder. */
+function ecosystemChecksIn(
   folder: string,
   root: string,
   label: string,
@@ -208,6 +251,16 @@ function checksIn(
         kind: 'test',
         name: `${runner} run test:layout${where}`,
         command: `${cd}${install}${run('test:layout')}`,
+      });
+    }
+    if (scripts.evals && !rewritesFiles(scripts.evals)) {
+      found.push({
+        id: id('evals'),
+        kind: 'test',
+        name: `${runner} run evals${where}`,
+        command: `${cd}${install}${run('evals')}`,
+        optional: true,
+        evals: true,
       });
     }
     return found;
@@ -440,12 +493,15 @@ function isMonorepoRoot(root: string): boolean {
 export function discoverChecks(root: string): FoundCheck[] {
   const monorepo = isMonorepoRoot(root);
   const atRoot = checksIn(root, root, '', monorepo);
-  const rootCoversJs = monorepo && atRoot.some((c) => c.kind === 'test');
+  const rootCoversJs = monorepo && atRoot.some((c) => c.kind === 'test' && !c.evals);
   const parts = partsOf(root).flatMap((part) => {
     const folder = path.join(root, part);
     const found = checksIn(folder, root, part, false).map((c) => ({ ...c, part }));
     // The root already runs every JavaScript package; do not run them twice.
-    return rootCoversJs && fs.existsSync(path.join(folder, 'package.json')) ? [] : found;
+    // Its test script does not run a part's evals, though, unless it has its own.
+    return rootCoversJs && fs.existsSync(path.join(folder, 'package.json'))
+      ? found.filter((c) => c.evals && !atRoot.some((r) => r.evals))
+      : found;
   });
   return [...atRoot, ...parts];
 }

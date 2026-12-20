@@ -460,6 +460,22 @@ export class ExecutionEngine {
             await checks.verify(repositoryId, worktrees, signal);
       verification[repositoryId] = rows;
       const row = this.deps.store.repository(checkpoint, repositoryId);
+      // An AI agent's evals, once, on what is about to be published. Kept out
+      // of `verification`: a score is reported to Feature1, it never decides
+      // whether the repository can be handed over.
+      const evals =
+        tree && rows[0]?.stepId !== 'unchanged' && !signal.aborted
+          ? await this.deps.verifier.runEvals(repositoryId, tree, signal)
+          : [];
+      const head = evals.length && tree ? await this.deps.git.headCommit(tree).catch(() => '') : '';
+      for (const r of evals.filter((e) => !e.output)) {
+        this.log(`${repositoryId}: ${r.name} did not run: ${r.reason ?? r.summary}`);
+      }
+      const printed = evals
+        .filter((r) => r.output && head)
+        .map((r) => ({ name: r.name, output: r.output ?? '', commit: head }));
+      if (printed.length) row.evals = printed;
+      else delete row.evals;
       row.checks = rows.map((r) => ({
         command: r.command,
         name: r.name,

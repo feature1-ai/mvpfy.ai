@@ -257,3 +257,76 @@ describe('installing before the checks', () => {
     }
   });
 });
+
+describe("an AI agent's eval command", () => {
+  const evalsOf = () => discoverChecks(root).filter((c) => c.evals);
+
+  it('finds an evals script with the part’s runner, optional, and kept apart from the checks', async () => {
+    files({
+      'backend/package.json': JSON.stringify({
+        scripts: { test: 'vitest run', evals: 'node evals/run.js' },
+      }),
+      'backend/package-lock.json': '{}',
+    });
+    expect(evalsOf()).toEqual([
+      expect.objectContaining({
+        id: 'discovered-evals-backend',
+        kind: 'test',
+        name: 'npm run evals in backend',
+        optional: true,
+        evals: true,
+        part: 'backend',
+      }),
+    ]);
+    expect(evalsOf()[0]?.command).toMatch(/^cd 'backend' && .*npm run evals --silent$/);
+    const verifier = new Verifier(new ScriptedRunner(), plainRedactor, { PATH: '/bin' });
+    expect(verifier.discoverSteps('r1', root).map((s) => s.name)).toEqual(['npm test in backend']);
+    expect(verifier.evalSteps('r1', root).map((s) => s.name)).toEqual(['npm run evals in backend']);
+  });
+
+  it('finds an executable evals/run, at the root or in a part, in any language', () => {
+    files({ 'evals/run': '#!/bin/sh\n', 'api/pyproject.toml': '', 'api/evals/run': '#!/bin/sh\n' });
+    fs.chmodSync(path.join(root, 'evals/run'), 0o755);
+    fs.chmodSync(path.join(root, 'api/evals/run'), 0o755);
+    expect(evalsOf().map((c) => [c.name, c.command])).toEqual([
+      ['evals/run', './evals/run'],
+      ['evals/run in api', "cd 'api' && ./evals/run"],
+    ]);
+  });
+
+  it('leaves out an evals/run nobody may execute', () => {
+    files({ 'package.json': JSON.stringify({ scripts: { test: 'vitest' } }), 'evals/run': 'x' });
+    fs.chmodSync(path.join(root, 'evals/run'), 0o644);
+    expect(evalsOf()).toEqual([]);
+  });
+
+  it("runs a package's evals in a monorepo whose root test script covers its tests", () => {
+    files({
+      'package.json': JSON.stringify({
+        workspaces: ['packages/*'],
+        scripts: { test: 'turbo test' },
+      }),
+      'packages/agent/package.json': JSON.stringify({
+        scripts: { test: 'vitest', evals: 'tsx evals.ts' },
+      }),
+    });
+    expect(summary()).toEqual(['npm test', 'npm run evals in packages/agent (optional)']);
+  });
+
+  it('keeps the whole output of an eval run, also when it is below the bar', async () => {
+    files({
+      'package.json': JSON.stringify({ scripts: { evals: 'node evals.js' } }),
+      'node_modules/x': '',
+    });
+    const runner = new ScriptedRunner().when(/npm run evals/, {
+      code: 1,
+      stdout: 'case 1\nEVALS passed=21 total=24 bar=22\nFAILED c7: asked twice\n',
+    });
+    const [result] = await new Verifier(runner, plainRedactor, { PATH: '/bin' }).runEvals(
+      'r1',
+      root
+    );
+    expect(result).toMatchObject({ evals: true, optional: true, outcome: 'failed' });
+    expect(result?.output).toBe('case 1\nEVALS passed=21 total=24 bar=22\nFAILED c7: asked twice');
+  });
+});

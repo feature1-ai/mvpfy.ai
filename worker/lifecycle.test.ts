@@ -195,3 +195,58 @@ describe('a criterion on the build log', () => {
     expect(criterionTitle({})).toBe('');
   });
 });
+
+describe('reporting the evals the runner ran', () => {
+  const run = {
+    repository: 'agent-app',
+    output: 'npm output\nEVALS passed=21 total=24 bar=22\nFAILED c7: asked twice',
+    commit: 'abc123',
+    pullRequestUrl: 'https://github.com/o/r/pull/9',
+  };
+
+  it('reports the score to every story, with the commit and the pull request', async () => {
+    const mcp = fakeMcp();
+    const log: string[] = [];
+    await new Feature1Lifecycle(mcp, (l) => log.push(l)).reportEvals(['FEA-US-881'], [run]);
+    expect(mcp.calls).toEqual([
+      {
+        name: 'report_eval_run',
+        args: {
+          session_id: 'FEA-US-881',
+          raw: 'EVALS passed=21 total=24 bar=22\nFAILED c7: asked twice',
+          commit_sha: 'abc123',
+          pull_request_url: 'https://github.com/o/r/pull/9',
+        },
+      },
+    ]);
+    expect(log).toEqual(['evals: 21 of 24 passed (bar 22) · reported to FEA-US-881']);
+  });
+
+  it('logs a refusal in one line and goes on', async () => {
+    const mcp = fakeMcp({
+      'report_eval_run:FEA-US-1': 'The eval run was not stored: This feature has no agent spec.',
+    });
+    const log: string[] = [];
+    await new Feature1Lifecycle(mcp, (l) => log.push(l)).reportEvals(
+      ['FEA-US-1', 'FEA-US-2'],
+      [{ ...run, pullRequestUrl: null }]
+    );
+    expect(mcp.calls.map((c) => c.args.session_id)).toEqual(['FEA-US-1', 'FEA-US-2']);
+    expect(mcp.calls[1]?.args).not.toHaveProperty('pull_request_url');
+    expect(log).toEqual([
+      'evals: not reported to FEA-US-1: The eval run was not stored: This feature has no agent spec.',
+      'evals: 21 of 24 passed (bar 22) · reported to FEA-US-2',
+    ]);
+  });
+
+  it('reports nothing for output it cannot read, and says why', async () => {
+    const mcp = fakeMcp();
+    const log: string[] = [];
+    await new Feature1Lifecycle(mcp, (l) => log.push(l)).reportEvals(
+      ['FEA-US-1'],
+      [{ ...run, output: 'Error: no API key' }]
+    );
+    expect(names(mcp)).toEqual([]);
+    expect(log).toEqual(['evals: not reported, no line starts with EVALS']);
+  });
+});

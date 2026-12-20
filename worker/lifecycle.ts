@@ -1,3 +1,4 @@
+import { rawForReport, readEvalsOutput, scoreLine } from './evals';
 import type { ToolResult } from './feature1Mcp';
 import { workKindOf } from './feature1Reader';
 import { sameCauseSection } from './sameCause';
@@ -28,8 +29,7 @@ export interface SkippedStory {
 }
 
 export type StartOutcome =
-  | { ok: true; started: string[]; skipped: SkippedStory[] }
-  | { ok: false; reason: string };
+  { ok: true; started: string[]; skipped: SkippedStory[] } | { ok: false; reason: string };
 
 /** What was verified for a repository, for the evidence comment. */
 export interface RepositoryEvidence {
@@ -38,6 +38,15 @@ export interface RepositoryEvidence {
   tests: string[];
   pullRequests: string[];
   outcome: 'pr_created' | 'no_changes';
+}
+
+/** An eval command's output on the finished build (store.ts RepositoryCheckpoint.evals). */
+export interface EvalsRun {
+  /** The repository, named in the log line when the build has more than one run. */
+  repository: string;
+  output: string;
+  commit: string;
+  pullRequestUrl?: string | null;
 }
 
 /** Stories and bugs: the work items whose criteria Feature1 tracks one by one. */
@@ -101,6 +110,42 @@ export class Feature1Lifecycle {
           this.log(`${code}: could not attach ${url}: ${(error as Error).message}`);
         }
       }
+    }
+  }
+
+  /**
+   * Report each eval run to every story in the build (report_eval_run), so
+   * the score is on the feature whether or not the coding agent reported it.
+   * Feature1 refuses a story whose feature has no agent spec; that is one
+   * line in the log and nothing more. Never throws: a score is information,
+   * never a reason to fail a build.
+   */
+  async reportEvals(codes: string[], runs: EvalsRun[]): Promise<void> {
+    for (const run of runs) {
+      const label = runs.length > 1 ? `evals in ${run.repository}` : 'evals';
+      const score = readEvalsOutput(run.output);
+      if (!score.ok) {
+        this.log(`${label}: not reported, ${score.reason}`);
+        continue;
+      }
+      const reported: string[] = [];
+      for (const code of codes) {
+        try {
+          await this.mcp.call('report_eval_run', {
+            session_id: code,
+            raw: rawForReport(run.output),
+            commit_sha: run.commit,
+            ...(run.pullRequestUrl ? { pull_request_url: run.pullRequestUrl } : {}),
+          });
+          reported.push(code);
+        } catch (error) {
+          this.log(`${label}: not reported to ${code}: ${oneLine((error as Error).message)}`);
+        }
+      }
+      this.log(
+        `${label}: ${scoreLine(score)}` +
+          (reported.length ? ` · reported to ${reported.join(', ')}` : ' · not reported')
+      );
     }
   }
 
@@ -187,7 +232,8 @@ export function evidenceComment(
     for (const test of repo.tests) lines.push(`- passed: ${test}`);
     for (const url of repo.pullRequests) lines.push(`- pull request: ${url}`);
   }
-  if (sameCause.length) lines.push('', ...sameCauseSection(sameCause, 'Same cause, not fixed here:'));
+  if (sameCause.length)
+    lines.push('', ...sameCauseSection(sameCause, 'Same cause, not fixed here:'));
   lines.push('', 'It is ready for its reviewer; the review decides when it goes to testing.');
   return lines.join('\n');
 }

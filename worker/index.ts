@@ -500,6 +500,18 @@ export async function implement(reference: string): Promise<number> {
   for (const url of pullRequests) log(`pull request: ${url}`);
   if (lifecycle) {
     if (pullRequests.length > 0) await lifecycle.attach(building, pullRequests);
+    // The agent's evals, run on the finished build (evals.ts), scored on each story.
+    const evalRuns = (store.load(execution.tenant_id, execution.id)?.repositories ?? []).flatMap(
+      (row) =>
+        (row.evals ?? []).map((run) => ({
+          repository:
+            execution.repositories.find((r) => r.id === row.repositoryId)?.name ?? row.repositoryId,
+          output: run.output,
+          commit: run.commit,
+          pullRequestUrl: row.pullRequestUrl,
+        }))
+    );
+    if (evalRuns.length > 0) await lifecycle.reportEvals(building, evalRuns);
     if (state === 'ready_for_testing') {
       const evidence: RepositoryEvidence[] = Object.entries(feature1.resultsOf(execution.id)).map(
         ([repositoryId, result]) => ({

@@ -3,6 +3,7 @@ import { reusingDependencies } from './dependencyReuse';
 import * as path from 'node:path';
 import { checkEnv } from './childEnv';
 import { INSTALL_FAILED, discoverChecks, partInstalls } from './discovery';
+import { RAW_CHAR_LIMIT } from './evals';
 import { CommandRunner } from './exec';
 import { Redactor } from './redact';
 
@@ -27,6 +28,8 @@ export interface VerificationStep {
   scoped?: string;
   /** The folder a part's check belongs to. */
   part?: string;
+  /** An AI agent's eval command (discovery.ts); its whole output is kept. */
+  evals?: boolean;
 }
 
 export type VerificationOutcome = 'passed' | 'failed' | 'skipped' | 'unavailable';
@@ -62,6 +65,8 @@ export interface VerificationResult {
    * not hold the build back, and says why.
    */
   failingBefore?: { before: number; after: number };
+  /** An eval command's result: `output` is then what it printed, pass or fail. */
+  evals?: boolean;
 }
 
 /**
@@ -222,7 +227,44 @@ export class Verifier {
    * should not blur the two.
    */
   discoverSteps(repositoryId: string, worktree: string): VerificationStep[] {
-    return discoverChecks(worktree).map((check) => ({
+    return this.stepsFrom(
+      repositoryId,
+      discoverChecks(worktree).filter((check) => !check.evals)
+    );
+  }
+
+  /**
+   * The repository's eval commands (discovery.ts), apart from its checks:
+   * they call a model, so they cost money and take minutes, and run once on
+   * the finished build rather than after every story or on the base commit.
+   */
+  evalSteps(repositoryId: string, worktree: string): VerificationStep[] {
+    return this.stepsFrom(
+      repositoryId,
+      discoverChecks(worktree).filter((check) => check.evals)
+    );
+  }
+
+  /** Run a repository's eval commands. Never a reason to fail the build. */
+  async runEvals(
+    repositoryId: string,
+    worktree: string,
+    signal?: AbortSignal
+  ): Promise<VerificationResult[]> {
+    const results: VerificationResult[] = [];
+    for (const step of this.evalSteps(repositoryId, worktree)) {
+      results.push(
+        await this.runStep(step, worktree, { discovered: true, ...(signal ? { signal } : {}) })
+      );
+    }
+    return results;
+  }
+
+  private stepsFrom(
+    repositoryId: string,
+    checks: ReturnType<typeof discoverChecks>
+  ): VerificationStep[] {
+    return checks.map((check) => ({
       id: `${check.id}-${repositoryId}`,
       kind: check.kind,
       name: check.name,
@@ -232,6 +274,7 @@ export class Verifier {
       ...(check.needsEngine ? { needsEngine: true } : {}),
       ...(check.scoped ? { scoped: check.scoped } : {}),
       ...(check.part ? { part: check.part } : {}),
+      ...(check.evals ? { evals: true } : {}),
     }));
   }
 
@@ -320,6 +363,20 @@ export class Verifier {
         durationMs: res.durationMs,
         summary: summarise(res.stderr || res.stdout, this.redactor),
         reason: 'The command was not found in this checkout',
+      };
+    }
+    if (step.evals) {
+      // Read for its EVALS line whatever the exit code: a score below the bar
+      // may exit non-zero, and is still a score.
+      const printed = /^\s*EVALS\b/m.test(res.stdout) ? res.stdout : `${res.stdout}\n${res.stderr}`;
+      return {
+        ...base,
+        evals: true,
+        outcome: res.code === 0 ? 'passed' : 'failed',
+        exitCode: res.code,
+        durationMs: res.durationMs,
+        summary: summarise(res.stdout || res.stderr, this.redactor),
+        output: this.redactor.redact(printed.trim()).slice(-RAW_CHAR_LIMIT),
       };
     }
     return {

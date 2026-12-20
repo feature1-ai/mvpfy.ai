@@ -51,6 +51,11 @@ export interface RepositoryCheckpoint {
     exitCode: number | null;
     reason?: string;
   }>;
+  /**
+   * What the repository's eval commands printed on the finished build, and
+   * the commit they ran on, for reporting the score to Feature1 (evals.ts).
+   */
+  evals?: Array<{ name: string; output: string; commit: string }>;
   /** Files not committed because they look like credentials. */
   withheld?: string[];
   outcome: RepositoryOutcome | null;

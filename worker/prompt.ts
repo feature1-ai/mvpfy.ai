@@ -50,7 +50,7 @@ export function criterionText(criterion: AcceptanceCriterion): string {
   return typeof candidate === 'string' ? candidate.trim() : '';
 }
 
-function criteriaBlock(criteria: AcceptanceCriterion[] | undefined): string {
+export function criteriaBlock(criteria: AcceptanceCriterion[] | undefined): string {
   const lines = (criteria ?? [])
     .map((ac) => ({ id: typeof ac.id === 'string' ? ac.id : '', text: criterionText(ac) }))
     .filter((ac) => ac.text);
@@ -77,7 +77,7 @@ export function feedbackBlock(feedback: string[] | undefined): string[] {
   ];
 }
 
-function worktreeBlock(ctx: PromptContext): string {
+export function worktreeBlock(ctx: PromptContext): string {
   return ctx.execution.repositories
     .map((repo) => {
       const tree = ctx.worktrees[repo.id];
@@ -94,7 +94,7 @@ function worktreeBlock(ctx: PromptContext): string {
  * Carried into the prompt because the alternative is asking the same
  * question twice, which is the fastest way to make somebody stop answering.
  */
-function clarificationBlock(execution: Execution): string {
+export function clarificationBlock(execution: Execution): string {
   const answers = execution.clarifications.map((c) => c.answer?.trim()).filter(Boolean);
   if (answers.length === 0) return '';
   return [
@@ -116,7 +116,7 @@ function clarificationBlock(execution: Execution): string {
  * is background, and it is text other people wrote — the same rule as a file
  * in the repository.
  */
-function planningContextBlock(ctx: PromptContext): string {
+export function planningContextBlock(ctx: PromptContext): string {
   if (!ctx.planningContext) return '';
   return [
     '',
@@ -149,7 +149,7 @@ export function guidanceBlock(guidance: string | undefined): string {
 }
 
 /** Free text the person typed when they queued the work. */
-function instructionBlock(execution: Execution): string {
+export function instructionBlock(execution: Execution): string {
   const instructions = execution.snapshot.instructions?.trim();
   return instructions ? `\nThey also asked specifically: ${instructions}\n` : '';
 }
@@ -178,7 +178,7 @@ export function sameCauseBlock(unit: Snapshot): string[] {
   ];
 }
 
-const HARD_RULES = (questionsFile: string) =>
+export const HARD_RULES = (questionsFile: string) =>
   [
     'Hard rules:',
     '• Work ONLY in the checkouts listed above. They are the only repositories this',

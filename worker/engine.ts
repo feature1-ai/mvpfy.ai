@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { usageLimitIn, usageLimitMessage } from './usageLimit';
 import * as path from 'node:path';
@@ -46,7 +47,29 @@ import { requestedLinkSettings } from './linkSettings';
 import { mergeSameCause, reportedSameCause } from './sameCause';
 import { notesFileFor, readNotes } from './prNotes';
 import { RepositoryChecks, failureBrief, failureSummary } from './checks';
-import { UnitDriver, runUnits } from '../shared/unitRunner';
+import { UnitDriver, UnitRunOutcome, runUnits } from '../shared/unitRunner';
+import { runFileQueue } from '../shared/fileQueue';
+import {
+  FileChange,
+  FilePlan,
+  FilePlanResult,
+  fileKey,
+  mergeFilePlans,
+  neighbourCode,
+  readContracts,
+  readJsonFile,
+  readStoryChanges,
+  storyKey,
+  storyPlanFile,
+  testCommand,
+} from './filePlan';
+import {
+  buildContractsPrompt,
+  buildFileChangePrompt,
+  buildFileRepairPrompt,
+  buildStoryFilesPrompt,
+} from './filePrompt';
+import { importingTests } from './importers';
 import { EvalCasesFetch, EvalCasesSource, casesLine, placeCases } from './evals';
 
 /**
@@ -99,6 +122,15 @@ export interface EngineDeps {
    */
   planned?: boolean;
   /**
+   * 'files': plan each story's changes file by file and build one queue per
+   * file, several files at once (filePlan.ts, shared/fileQueue.ts). Absent or
+   * 'groups', the build is exactly as before. A file plan that does not hold
+   * falls back to the grouped build.
+   */
+  buildMode?: 'groups' | 'files';
+  /** Most files built (and stories planned) at once in the 'files' mode. */
+  fileConcurrency?: number;
+  /**
    * Feature1's latest cases for an AI agent's evals (evals.ts), run instead
    * of the copy committed in the repository. Without it, or when Feature1
    * gives none, the repository's own cases are run.
@@ -115,6 +147,8 @@ export interface EngineDeps {
  * instead of spending the day.
  */
 export const DEFAULT_UNIT_ATTEMPTS = 3;
+/** Files built at once in the 'files' mode, unless configured. */
+export const DEFAULT_FILE_CONCURRENCY = 3;
 
 /** How a story is named to a person: its code and its title. */
 /** Tries the agent gets at checks that fail only after the base was merged in. */
@@ -361,7 +395,8 @@ export class ExecutionEngine {
       'mvpfy-questions.md'
     );
     const stories = unitsOf(execution);
-    if (this.deps.planned && stories.length > 1 && !checkpoint.plan) {
+    const byFile = await this.filePlanFor(checkpoint, worktrees, stories, signal);
+    if (!byFile && this.deps.planned && stories.length > 1 && !checkpoint.plan) {
       if (signal.aborted) return this.finish(checkpoint, 'cancelled', 'Cancelled part-way');
       checkpoint.plan = await this.planBuild(checkpoint, worktrees, stories, questionsFile, signal);
       this.deps.store.save(checkpoint, this.now());
@@ -376,7 +411,8 @@ export class ExecutionEngine {
     const units = checkpoint.plan ? groupUnits(checkpoint.plan, stories) : stories;
     // With more than one unit, each gets quick checks (what it changed) and
     // the full suite runs once at the end; with one, its checks are the full ones.
-    const quick = Boolean(this.deps.planned) && units.length > 1;
+    // Built file by file, the full suite always runs once at the end.
+    const quick = Boolean(byFile) || (Boolean(this.deps.planned) && units.length > 1);
     // One story at a time, each checked before the next is started. See
     // shared/unitRunner.ts for why: a failure found now is about one story,
     // and a failure found after the fifth is about all of them.
@@ -387,21 +423,24 @@ export class ExecutionEngine {
       // The secrets scan covers what the build added since this commit.
       (repositoryId) => this.deps.store.repository(checkpoint, repositoryId).baseCommit
     );
-    const built = await runUnits<Snapshot, Ending>(
-      units,
-      this.unitDriver({ checkpoint, worktrees, units, questionsFile, checks, signal, quick }),
-      {
-        // By story, so a resumed build — planned again or not — skips what is built.
-        isDone: (unit) => membersOf(unit).every((m) => checkpoint.completedUnits.includes(m.id)),
-        markDone: (unit) => {
-          for (const m of membersOf(unit)) {
-            if (!checkpoint.completedUnits.includes(m.id)) checkpoint.completedUnits.push(m.id);
-          }
-          this.deps.store.save(checkpoint, this.now());
-        },
-      },
-      { maxAttempts: this.deps.unitAttempts ?? DEFAULT_UNIT_ATTEMPTS }
-    );
+    const built = byFile
+      ? await this.buildByFile({ checkpoint, worktrees, plan: byFile, stories, checks, signal })
+      : await runUnits<Snapshot, Ending>(
+          units,
+          this.unitDriver({ checkpoint, worktrees, units, questionsFile, checks, signal, quick }),
+          {
+            // By story, so a resumed build — planned again or not — skips what is built.
+            isDone: (unit) =>
+              membersOf(unit).every((m) => checkpoint.completedUnits.includes(m.id)),
+            markDone: (unit) => {
+              for (const m of membersOf(unit)) {
+                if (!checkpoint.completedUnits.includes(m.id)) checkpoint.completedUnits.push(m.id);
+              }
+              this.deps.store.save(checkpoint, this.now());
+            },
+          },
+          { maxAttempts: this.deps.unitAttempts ?? DEFAULT_UNIT_ATTEMPTS }
+        );
     if (built.kind === 'stopped') return built.stop;
     if (built.kind === 'exhausted') {
       // Nothing is published. The stories after this one were never built,
@@ -950,6 +989,568 @@ export class ExecutionEngine {
       if (error instanceof CancellationRequested || error instanceof StaleAttemptError) throw error;
       return fallbackPlan(stories, `Planning failed: ${(error as Error).message}`);
     }
+  }
+
+  // -- the file-by-file build (MVPFY_BUILD_MODE=files) -------------------------
+
+  /**
+   * The file plan for this execution, made once; null when the mode is off,
+   * when this is not a feature, or when the plan did not hold — and then the
+   * build goes on exactly as it would without the mode.
+   */
+  private async filePlanFor(
+    checkpoint: ExecutionCheckpoint,
+    worktrees: Record<string, string>,
+    stories: Snapshot[],
+    signal: AbortSignal
+  ): Promise<FilePlan | null> {
+    const { execution } = checkpoint;
+    if (this.deps.buildMode !== 'files') return null;
+    if ((execution.snapshot.stories ?? []).length === 0) return null;
+    if (checkpoint.filePlan) return 'unusable' in checkpoint.filePlan ? null : checkpoint.filePlan;
+    if (signal.aborted) return null;
+    const result = await this.planFiles(checkpoint, worktrees, stories, signal);
+    checkpoint.filePlan = result.ok ? result.plan : { unusable: result.note };
+    this.deps.store.save(checkpoint, this.now());
+    if (!result.ok) {
+      this.log(`${execution.id}: file plan not usable (${result.note}); building the grouped way`);
+      return null;
+    }
+    const { plan } = result;
+    for (const note of plan.notes) this.log(`file plan: ${note}`);
+    // One line, read by mvpfy cloud beside the build, as the grouped plan's is.
+    this.deps.log?.(
+      `file plan: ${this.deps.redactor.redact(
+        JSON.stringify({
+          contracts: plan.contracts.map((c) => `${c.name} · ${c.file}`),
+          files: plan.files.map((f) => ({ file: f.file, changes: f.changes })),
+        })
+      )}`
+    );
+    return plan;
+  }
+
+  /** The agent, in a folder of its own, so runs side by side do not share files. */
+  private async askAgentAlone(
+    checkpoint: ExecutionCheckpoint,
+    worktrees: Record<string, string>,
+    job: { step: string; folder: string; unit: Snapshot; signal: AbortSignal },
+    prompt: (ctx: Parameters<typeof buildPrompt>[0]) => string
+  ) {
+    const { execution } = checkpoint;
+    const agentDir = path.join(
+      this.deps.layout.agentDir(execution.tenant_id, execution.id),
+      'jobs',
+      job.folder.replace(/[^A-Za-z0-9_.-]/g, '_')
+    );
+    fs.mkdirSync(agentDir, { recursive: true });
+    const questionsFile = path.join(agentDir, 'mvpfy-questions.md');
+    const planningMcp = this.deps.credentials?.agentMcp() ?? null;
+    const guidance = readGuidance(this.deps.layout.root);
+    const outcome = await this.deps.agent.run({
+      kind: this.deps.agentKind,
+      ...(this.deps.agentModel ? { model: this.deps.agentModel } : {}),
+      step: job.step,
+      prompt: prompt({
+        execution,
+        worktrees,
+        questionsFile,
+        unit: job.unit,
+        planningContext: Boolean(planningMcp),
+        ...(guidance ? { guidance } : {}),
+      }),
+      cwd: this.deps.layout.executionDir(execution.tenant_id, execution.id),
+      agentDir,
+      questionsFile,
+      ...(planningMcp ? { mcp: { url: planningMcp.url, token: planningMcp.token } } : {}),
+      signal: job.signal,
+    });
+    return { outcome, questionsFile };
+  }
+
+  /**
+   * Plan: name the shared pieces, then every story's file changes at the
+   * same time, then merge them into a queue per file (filePlan.ts). All of
+   * it read-only for the agents, and none of it trusted.
+   */
+  private async planFiles(
+    checkpoint: ExecutionCheckpoint,
+    worktrees: Record<string, string>,
+    stories: Snapshot[],
+    signal: AbortSignal
+  ): Promise<FilePlanResult> {
+    const { execution } = checkpoint;
+    const agentDir = this.deps.layout.agentDir(execution.tenant_id, execution.id);
+    const repos = execution.repositories
+      .filter((r) => worktrees[r.id])
+      .map((r) => ({ id: r.id, name: r.name }));
+    const width = Math.max(1, this.deps.fileConcurrency ?? DEFAULT_FILE_CONCURRENCY);
+    try {
+      await this.stage(
+        checkpoint,
+        'implementing',
+        `Naming the pieces its ${stories.length} stories share`
+      );
+      const contractsFile = path.join(agentDir, 'files-plan', 'contracts.json');
+      fs.mkdirSync(path.dirname(contractsFile), { recursive: true });
+      const named = await this.askAgentAlone(
+        checkpoint,
+        worktrees,
+        { step: 'contracts', folder: 'contracts', unit: execution.snapshot, signal },
+        (ctx) => buildContractsPrompt(ctx, contractsFile)
+      );
+      if (named.outcome.cancelled || signal.aborted)
+        return { ok: false, note: 'Planning was cancelled.' };
+      const contracts = readContracts(readJsonFile(contractsFile), repos, stories);
+      await this.stage(
+        checkpoint,
+        'implementing',
+        `Planning its ${stories.length} stories file by file, ${Math.min(width, stories.length)} at a time`
+      );
+      const results: Array<ReturnType<typeof readStoryChanges>> = new Array(stories.length);
+      let next = 0;
+      const lane = async () => {
+        while (next < stories.length && !signal.aborted) {
+          const index = next++;
+          const story = stories[index]!;
+          const file = storyPlanFile(agentDir, storyKey(story));
+          await this.askAgentAlone(
+            checkpoint,
+            worktrees,
+            {
+              step: `${storyKey(story)} · plan files`,
+              folder: `plan-${storyKey(story)}`,
+              unit: story,
+              signal,
+            },
+            (ctx) => buildStoryFilesPrompt(ctx, story, contracts, file)
+          );
+          results[index] = readStoryChanges(readJsonFile(file), story, repos);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(width, stories.length) }, lane));
+      if (signal.aborted) return { ok: false, note: 'Planning was cancelled.' };
+      const perStory: Parameters<typeof mergeFilePlans>[1] = [];
+      for (const [index, result] of results.entries()) {
+        if (!result) return { ok: false, note: `${storyKey(stories[index]!)} was not planned.` };
+        if (!result.ok) return { ok: false, note: result.note };
+        perStory.push({ story: storyKey(stories[index]!), changes: result.changes });
+      }
+      return mergeFilePlans(contracts, perStory);
+    } catch (error) {
+      if (error instanceof CancellationRequested || error instanceof StaleAttemptError) throw error;
+      return { ok: false, note: `Planning failed: ${(error as Error).message}` };
+    }
+  }
+
+  /**
+   * Implement, then integrate. One file is the unit: its queue is taken one
+   * change at a time, files side by side (shared/fileQueue.ts). Each change is
+   * one agent run told to write that file and its unit test only, judged by
+   * that unit test, and committed by the worker on its own. Once every queue
+   * is empty, every unit test and every test importing a changed file run
+   * together; the full suite follows, as in the grouped build.
+   *
+   * Returns what runUnits returns, so execute() treats both builds alike.
+   */
+  private async buildByFile(run: {
+    checkpoint: ExecutionCheckpoint;
+    worktrees: Record<string, string>;
+    plan: FilePlan;
+    stories: Snapshot[];
+    checks: RepositoryChecks;
+    signal: AbortSignal;
+  }): Promise<UnitRunOutcome<Snapshot, Ending>> {
+    const { checkpoint, worktrees, plan, stories, signal } = run;
+    const { execution } = checkpoint;
+    const byId = new Map(plan.changes.map((c) => [c.id, c]));
+    const storyOf = (change: FileChange): Snapshot =>
+      stories.find((s) => storyKey(s) === change.story) ?? execution.snapshot;
+    const fileIndex = new Map(plan.files.map((f, i) => [f.key, i]));
+    const queueOf = new Map(plan.files.map((f) => [f.key, f]));
+    checkpoint.completedChanges ??= [];
+    // One commit at a time: git has one index.
+    let committing: Promise<unknown> = Promise.resolve();
+    const serially = <T>(fn: () => Promise<T>): Promise<T> => {
+      const next = committing.then(fn, fn);
+      committing = next.catch(() => undefined);
+      return next;
+    };
+    // Files held by changes in progress, so one job's leftovers are told apart from another's work.
+    const active = new Map<string, string[]>();
+    type Stop = () => Promise<Ending>;
+    const cancelled: Stop = () => this.finish(checkpoint, 'cancelled', 'Cancelled part-way');
+    const placeOf = (change: FileChange) => {
+      const key = fileKey(change.repository, change.file);
+      const queue = queueOf.get(key)!;
+      return (
+        `file ${fileIndex.get(key)! + 1} of ${plan.files.length} · ${change.file} · ` +
+        `change ${queue.changes.indexOf(change.id) + 1} of ${queue.changes.length}`
+      );
+    };
+
+    const commitChange = (change: FileChange) =>
+      serially(async () => {
+        this.assertLive('committing');
+        const tree = worktrees[change.repository];
+        if (!tree) return;
+        const row = this.deps.store.repository(checkpoint, change.repository);
+        const mine = [change.file, ...(change.test ? [change.test.file] : [])];
+        try {
+          const { paths } = await this.deps.git.uncommitted(tree);
+          const owned = paths.filter((p) => mine.includes(p));
+          const othersHeld = new Set([...active.values()].flat());
+          const stray = paths.filter((p) => !mine.includes(p) && !othersHeld.has(p));
+          if (stray.length) {
+            this.log(
+              `${change.id}: changed ${stray.length} file(s) outside its own, left for the end: ` +
+                stray.slice(0, 10).join(', ')
+            );
+          }
+          if (owned.length === 0) return;
+          const sha = await this.deps.git.commit(
+            tree,
+            `${change.story}: ${change.file}${change.symbol ? ` (${change.symbol})` : ''}\n\n` +
+              `${change.summary.replace(/\s+/g, ' ').slice(0, 300)}\n\n` +
+              `mvpfy-change: ${change.id}\nmvpfy-execution: ${execution.id}`,
+            owned
+          );
+          if (sha) row.headCommit = sha;
+        } catch (error) {
+          row.error = `Could not commit the work in this repository: ${this.deps.redactor.line(
+            gitFailureText(error)
+          )}`;
+          this.log(`${change.repository}: ${row.error}`);
+        }
+        this.deps.store.save(checkpoint, this.now());
+      });
+
+    const items = plan.order.map((id) => {
+      const change = byId.get(id)!;
+      return {
+        id,
+        queue: fileKey(change.repository, change.file),
+        locks: [
+          fileKey(change.repository, change.file),
+          ...(change.test ? [fileKey(change.repository, change.test.file)] : []),
+        ],
+        waitsFor: change.waitsFor,
+        change,
+      };
+    });
+    type Item = (typeof items)[number];
+
+    const outcome = await runFileQueue<Item, Stop>(
+      items,
+      {
+        work: async ({ change }, attempt) => {
+          if (signal.aborted) return { kind: 'stop', stop: cancelled };
+          const place = placeOf(change);
+          await this.stage(
+            checkpoint,
+            'implementing',
+            attempt.number === 1
+              ? `Building ${place}`
+              : `Fixing ${change.id} in ${change.file} after its unit test failed (attempt ${attempt.number} of ${attempt.of})`
+          );
+          const tree = worktrees[change.repository] ?? '';
+          const queue = queueOf.get(fileKey(change.repository, change.file))!;
+          const info = {
+            contracts: plan.contracts,
+            provided: change.needs.map((name) => {
+              const owner = plan.changes.find((c) => c.provides.some((p) => p.name === name));
+              const contract = plan.contracts.find((c) => c.name === name);
+              const signature =
+                owner?.provides.find((p) => p.name === name)?.signature ??
+                contract?.signature ??
+                '';
+              return {
+                name,
+                signature,
+                file: owner?.file ?? contract?.file ?? 'already in the code',
+              };
+            }),
+            neighbours: tree ? neighbourCode(tree, change.neighbours) : '',
+            place,
+            earlier: queue.changes
+              .slice(0, queue.changes.indexOf(change.id))
+              .map((id) => byId.get(id)!),
+          };
+          active.set(change.id, [change.file, ...(change.test ? [change.test.file] : [])]);
+          try {
+            const { outcome: ran, questionsFile } = await this.askAgentAlone(
+              checkpoint,
+              worktrees,
+              {
+                step: `${change.id} · ${attempt.failure === undefined ? 'build' : `fix ${attempt.number}`}`,
+                folder: `${change.id}-${attempt.number}`,
+                unit: storyOf(change),
+                signal,
+              },
+              (ctx) =>
+                attempt.failure === undefined
+                  ? buildFileChangePrompt(ctx, change, info)
+                  : buildFileRepairPrompt(ctx, change, info, {
+                      failure: attempt.failure,
+                      attempt: attempt.number,
+                      of: attempt.of,
+                    })
+            );
+            if (ran.cancelled || signal.aborted) return { kind: 'stop', stop: cancelled };
+            const notes = readNotes(notesFileFor(questionsFile), (t) =>
+              this.deps.redactor.redact(t)
+            );
+            if (notes)
+              checkpoint.prNotes = [checkpoint.prNotes, notes].filter(Boolean).join('\n\n');
+            if (ran.questions.length > 0) {
+              await commitChange(change);
+              const asked = ran.questions.map((q, i) => `${i + 1}. ${q}`).join(' ');
+              return {
+                kind: 'stop',
+                stop: async () => {
+                  const kept = await this.keepBlockedWork(checkpoint, worktrees);
+                  return this.blocked(checkpoint, kept ? `${asked} ${kept}` : asked);
+                },
+              };
+            }
+            if (ran.code !== 0 || ran.timedOut) {
+              this.log(`${execution.id}: agent exited ${ran.code} on ${change.id}: ${ran.tail}`);
+              await commitChange(change);
+              const why = ran.timedOut
+                ? 'ran out of time'
+                : `stopped with exit code ${ran.code ?? 'unknown'}`;
+              const label = `${change.id} (${change.file})`;
+              const limit = ran.timedOut
+                ? null
+                : (usageLimitIn(ran.tail) ?? usageLimitIn((ran.output ?? '').slice(-200_000)));
+              return {
+                kind: 'stop',
+                stop: () =>
+                  this.finish(
+                    checkpoint,
+                    'failed',
+                    limit
+                      ? usageLimitMessage(limit, label)
+                      : `The coding agent ${why} while building ${label}.`
+                  ),
+              };
+            }
+            await commitChange(change);
+            return { kind: 'done' };
+          } finally {
+            active.delete(change.id);
+          }
+        },
+        check: async ({ change }) => {
+          if (!change.test) return { kind: 'passed' };
+          if (signal.aborted) return { kind: 'stop', stop: cancelled };
+          const result = await this.deps.verifier.runStep(
+            {
+              id: `unit-${change.id}`,
+              kind: 'test',
+              name: `unit test ${change.test.file}`,
+              command: testCommand(change.test),
+              repositoryId: change.repository,
+            },
+            worktrees[change.repository],
+            { signal }
+          );
+          if (result.outcome === 'passed') return { kind: 'passed' };
+          if (result.outcome !== 'failed') {
+            // Not a pass, and not the change's fault either: the run at the
+            // end, with every test together, is where it counts.
+            this.log(
+              `${change.id}: its unit test did not run (${result.reason ?? result.summary})`
+            );
+            return { kind: 'passed' };
+          }
+          const repositoryName = authorisedRepository(execution, change.repository).name;
+          const failures = [{ repositoryName, result }];
+          return {
+            kind: 'failed',
+            failure: failureBrief(failures),
+            reportable: failureSummary(failures),
+          };
+        },
+      },
+      {
+        isDone: ({ id }) => checkpoint.completedChanges!.includes(id),
+        markDone: ({ id }) => {
+          if (!checkpoint.completedChanges!.includes(id)) checkpoint.completedChanges!.push(id);
+          this.deps.store.save(checkpoint, this.now());
+        },
+      },
+      {
+        maxAttempts: this.deps.unitAttempts ?? DEFAULT_UNIT_ATTEMPTS,
+        concurrency: this.deps.fileConcurrency ?? DEFAULT_FILE_CONCURRENCY,
+      }
+    );
+
+    const last = stories[stories.length - 1] ?? execution.snapshot;
+    if (outcome.kind === 'stopped') {
+      return { kind: 'stopped', unit: storyOf(outcome.unit.change), stop: await outcome.stop() };
+    }
+    if (outcome.kind === 'exhausted') {
+      const { change } = outcome.unit;
+      return {
+        kind: 'exhausted',
+        unit: {
+          ...storyOf(change),
+          id: change.id,
+          code: change.id,
+          title: `${change.file}, its unit test`,
+        },
+        attempts: outcome.attempts,
+        failure: outcome.failure,
+        ...(outcome.reportable ? { reportable: outcome.reportable } : {}),
+      };
+    }
+    if (outcome.kind === 'stuck') {
+      return {
+        kind: 'stopped',
+        unit: last,
+        stop: await this.finish(
+          checkpoint,
+          'failed',
+          `${outcome.waiting.length} planned change(s) could never start: ` +
+            `${outcome.waiting
+              .slice(0, 5)
+              .map((w) => w.id)
+              .join(', ')}. The work so far is kept; no pull request was opened.`
+        ),
+      };
+    }
+    for (const story of stories) {
+      if (!checkpoint.completedUnits.includes(story.id)) checkpoint.completedUnits.push(story.id);
+    }
+    // Whatever an agent wrote outside its own file, committed now that nobody is writing.
+    await this.commitUnit(checkpoint, worktrees, last);
+
+    const integrated = await this.integrateByFile(checkpoint, worktrees, plan, last, signal);
+    if (integrated !== 'passed') return { kind: 'stopped', unit: last, stop: integrated };
+    return { kind: 'completed' };
+  }
+
+  /**
+   * Every planned unit test, and every test that imports a file the build
+   * changed, run together on the whole feature. A failure goes to the agent
+   * with the whole feature in view, a bounded number of times.
+   */
+  private async integrateByFile(
+    checkpoint: ExecutionCheckpoint,
+    worktrees: Record<string, string>,
+    plan: FilePlan,
+    last: Snapshot,
+    signal: AbortSignal
+  ): Promise<'passed' | Ending> {
+    const { execution } = checkpoint;
+    const steps: Array<{ repositoryId: string; command: string; name: string }> = [];
+    for (const [repositoryId, tree] of Object.entries(worktrees)) {
+      const planned = plan.changes.filter((c) => c.repository === repositoryId && c.test);
+      const seen = new Set<string>();
+      const add = (test: NonNullable<FileChange['test']>, why: string) => {
+        if (seen.has(test.file)) return;
+        seen.add(test.file);
+        steps.push({ repositoryId, command: testCommand(test), name: `${why} ${test.file}` });
+      };
+      for (const c of planned) add(c.test!, 'unit test');
+      const base = this.deps.store.repository(checkpoint, repositoryId).baseCommit;
+      if (!base) continue;
+      const head = await this.deps.git.headCommit(tree).catch(() => base);
+      if (head === base) continue;
+      const changed = await this.deps.git
+        .changedBetween(tree, base, head)
+        .catch(() => [] as string[]);
+      for (const file of importingTests(tree, changed)) {
+        if (seen.has(file)) continue;
+        // Run the way this repository's planned tests run, nearest folder first.
+        const like = planned
+          .map((c) => c.test!)
+          .filter(
+            (t) =>
+              (t.dir === '' || file.startsWith(`${t.dir}/`)) &&
+              path.extname(t.file) === path.extname(file)
+          )
+          .sort((a, b) => b.dir.length - a.dir.length)[0];
+        if (!like) {
+          this.log(
+            `${repositoryId}: ${file} imports a changed file; no planned runner fits it, so the full suite has to cover it`
+          );
+          continue;
+        }
+        add({ ...like, file, asserts: '' }, 'imports a changed file:');
+      }
+    }
+    if (steps.length === 0) return 'passed';
+    const failing = async () => {
+      const out: Array<{ repositoryName: string; result: VerificationResult }> = [];
+      for (const step of steps) {
+        if (signal.aborted) break;
+        const result = await this.deps.verifier.runStep(
+          { id: `integrate-${out.length}`, kind: 'test', ...step },
+          worktrees[step.repositoryId],
+          { signal }
+        );
+        if (result.outcome === 'failed') {
+          out.push({
+            repositoryName: authorisedRepository(execution, step.repositoryId).name,
+            result,
+          });
+        } else if (result.outcome !== 'passed') {
+          this.log(`${step.name} did not run: ${result.reason ?? result.summary}`);
+        }
+      }
+      return out;
+    };
+    await this.stage(
+      checkpoint,
+      'implementing',
+      `Running ${steps.length} unit and importing tests together on the whole feature`
+    );
+    let failures = await failing();
+    for (let attempt = 1; failures.length > 0 && attempt <= FULL_CHECK_REPAIRS; attempt += 1) {
+      if (signal.aborted) return this.finish(checkpoint, 'cancelled', 'Cancelled part-way');
+      this.log(
+        `${execution.id}: tests failed together (${failures.map((f) => `${f.repositoryName} ${f.result.name}`).join(', ')})`
+      );
+      await this.stage(
+        checkpoint,
+        'implementing',
+        `Fixing the tests that fail together (attempt ${attempt} of ${FULL_CHECK_REPAIRS})`
+      );
+      const whole: Snapshot = {
+        ...execution.snapshot,
+        id: `group:${execution.snapshot.id}`,
+        stories: execution.snapshot.stories ?? [],
+      };
+      const { outcome } = await this.askAgentAlone(
+        checkpoint,
+        worktrees,
+        { step: `integrate ${attempt}`, folder: `integrate-${attempt}`, unit: whole, signal },
+        (ctx) =>
+          buildRepairPrompt(ctx, {
+            failure:
+              'The feature was built file by file, and each change passed its own unit test. Run ' +
+              'together on the whole feature, these tests did not pass:\n\n' +
+              failureBrief(failures),
+            attempt,
+            of: FULL_CHECK_REPAIRS,
+          })
+      );
+      if (outcome.cancelled || signal.aborted)
+        return this.finish(checkpoint, 'cancelled', 'Cancelled part-way');
+      await this.commitUnit(checkpoint, worktrees, last);
+      failures = await failing();
+    }
+    if (failures.length === 0) return 'passed';
+    return this.finish(
+      checkpoint,
+      'failed',
+      `Tests still failed once every file change was put together: ${this.deps.redactor.line(
+        failureSummary(failures),
+        600
+      )} The work so far is kept for a retry; no pull request was opened.`
+    );
   }
 
   /**

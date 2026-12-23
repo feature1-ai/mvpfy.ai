@@ -33,6 +33,13 @@ export interface WorkerConfig {
   agentModel?: string;
   /** Tries each story gets before the execution fails. 1 means no repair. */
   unitAttempts: number;
+  /**
+   * How a feature is built: 'groups' (the default) or 'files' — planned file
+   * by file and built one queue per file, several files at once (filePlan.ts).
+   */
+  buildMode: 'groups' | 'files';
+  /** Most files built at once in the 'files' mode. */
+  fileConcurrency: number;
   /** Use the in-process fake instead of HTTP. For local development. */
   fake: boolean;
 }
@@ -246,6 +253,13 @@ export function configFromEnv(
   // Each one is a whole agent run. Past a handful, a story that cannot pass
   // is not being repaired, it is being paid for.
   if (unitAttempts > 5) throw new Error('MVPFY_UNIT_ATTEMPTS must be between 1 and 5');
+  const buildMode = (env.MVPFY_BUILD_MODE ?? '').trim() || 'groups';
+  if (buildMode !== 'groups' && buildMode !== 'files') {
+    throw new Error(`MVPFY_BUILD_MODE must be groups or files, not ${JSON.stringify(buildMode)}`);
+  }
+  const fileConcurrency = intFrom(env.MVPFY_FILE_CONCURRENCY, 3, 'MVPFY_FILE_CONCURRENCY');
+  // Each is an agent run of its own, on the same machine as the others.
+  if (fileConcurrency > 8) throw new Error('MVPFY_FILE_CONCURRENCY must be between 1 and 8');
   return {
     name: workerNameFrom(env),
     feature1BaseUrl: baseUrl,
@@ -256,6 +270,8 @@ export function configFromEnv(
     agent,
     ...(model ? { agentModel: model } : {}),
     unitAttempts,
+    buildMode,
+    fileConcurrency,
     fake,
   };
 }

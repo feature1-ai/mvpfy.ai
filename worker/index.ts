@@ -193,6 +193,9 @@ async function assemble(
     unitAttempts: config.unitAttempts,
     credentials,
     planned: true,
+    ...(config.buildMode === 'files'
+      ? { buildMode: 'files' as const, fileConcurrency: config.fileConcurrency }
+      : {}),
     ...(evalCases ? { evalCases } : {}),
     ...(config.agentModel ? { agentModel: config.agentModel } : {}),
     log,

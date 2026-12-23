@@ -1,4 +1,5 @@
 import type { BuildPlan } from './buildPlan';
+import type { FilePlan } from './filePlan';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -90,6 +91,14 @@ export interface ExecutionCheckpoint {
   prNotes?: string;
   /** How the stories are grouped and ordered (buildPlan.ts), made once per execution. */
   plan?: BuildPlan;
+  /**
+   * The file-by-file plan (filePlan.ts), made once per execution; or why it
+   * could not be used, so a resumed run does not plan again and builds the
+   * grouped way.
+   */
+  filePlan?: FilePlan | { unusable: string };
+  /** File changes already built, by id, in the 'files' mode. */
+  completedChanges?: string[];
 }
 
 export function freshCheckpoint(execution: Execution, now = new Date()): ExecutionCheckpoint {

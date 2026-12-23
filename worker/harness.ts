@@ -328,6 +328,9 @@ export function makeHarness(
     unitAttempts?: number;
     leaseMs?: number;
     planned?: boolean;
+    /** Build file by file (MVPFY_BUILD_MODE=files). */
+    byFile?: boolean;
+    fileConcurrency?: number;
     evalCases?: EvalCasesSource;
   } = {}
 ): Harness {
@@ -364,6 +367,8 @@ export function makeHarness(
     agentKind: 'claude',
     ...(opts.unitAttempts === undefined ? {} : { unitAttempts: opts.unitAttempts }),
     ...(opts.planned ? { planned: true } : {}),
+    ...(opts.byFile ? { buildMode: 'files' as const } : {}),
+    ...(opts.fileConcurrency ? { fileConcurrency: opts.fileConcurrency } : {}),
     ...(opts.evalCases ? { evalCases: opts.evalCases } : {}),
     credentials,
     now: () => new Date(clock),
